@@ -61,10 +61,4 @@ import java.net.*;
              System.out.println(io+"DSFsdffffffff");
          }
      }
-     public static void main(String argvs[])
-     {
-          // creating object of class Client
-         ClientSide client = new ClientSide();
-         client.client("192.168.0.20", 6666);
-     }
  } 

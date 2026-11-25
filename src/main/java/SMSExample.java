@@ -1,59 +1,63 @@
-
-
-
-
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLConnection;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 
-public class SMSExample  {
+public class SMSExample {
 
-	public static void main(String[] args) {
-		
+    public static void main(String[] args) {
 
-		  
-	    String userId = System.getenv("SCM_SMS_USER");
-	    String password = System.getenv("SCM_SMS_PASSWORD");
-	    String sendMethod = "simpleMsg";
-	    String msgType = "text";
-	    String mobile = System.getenv("SCM_SMS_RECIPIENT");
-	    String senderId = System.getenv("SCM_SMS_SENDER");
-	    String msg = "Example SMS";
-	    String format = "json";
-	    URLConnection myURLConnection = null;
-	    URL myURL = null;
-	    BufferedReader reader = null;
-	    String urlencodedmsg = URLEncoder.encode(msg);
-	    String mainUrl = "https://dq2rr.api.infobip.com/sms/1/text/query?";
-	    StringBuilder sendSmsData = new StringBuilder(mainUrl);
-	    sendSmsData.append("username=" + userId);
-	    sendSmsData.append("&password=" + password);
-	    sendSmsData.append("&to=" + mobile);
-	    sendSmsData.append("&text=" + urlencodedmsg);
-	    sendSmsData.append("&from=EPSALT&indiaDltContentTemplateId=1107168959774000343&indiaDltPrincipalEntityId=1101379030000030496");
-	    mainUrl = sendSmsData.toString();
-	    System.out.println("main url:    " + mainUrl);
-	    try {
-	      myURL = new URL(mainUrl);
-	      myURLConnection = myURL.openConnection();
-	      myURLConnection.connect();
-	      reader = new BufferedReader(new InputStreamReader(myURLConnection.getInputStream()));
-	      String response;
-	      while ((response = reader.readLine()) != null)
-	        System.out.println(response); 
-	      System.out.println("SMS SEND TO "+mobile);
-	      reader.close();
-	    } catch (IOException e) {
-	    
-	      System.out.println("SMS Not SEND");
-	      
-	    } 
-	  
-	}
+        String userId = System.getenv("SCM_SMS_USER");
+        String password = System.getenv("SCM_SMS_PASSWORD");
+        String mobile = System.getenv("SCM_SMS_RECIPIENT");
+        String msg = "Example SMS";
 
+        if (userId == null || password == null || mobile == null) {
+            System.out.println("Warning: Environment variables SCM_SMS_USER, SCM_SMS_PASSWORD, or SCM_SMS_RECIPIENT are not set.");
+        }
+
+        String urlencodedmsg = URLEncoder.encode(msg, StandardCharsets.UTF_8);
+        String mainUrl = "https://dq2rr.api.infobip.com/sms/1/text/query?"
+                + "username=" + userId
+                + "&password=" + password
+                + "&to=" + mobile
+                + "&text=" + urlencodedmsg
+                + "&from=EPSALT&indiaDltContentTemplateId=1107168959774000343&indiaDltPrincipalEntityId=1101379030000030496";
+
+        System.out.println("main url: " + mainUrl);
+
+        try {
+            URL myURL = new URL(mainUrl);
+            HttpURLConnection myURLConnection = (HttpURLConnection) myURL.openConnection();
+            myURLConnection.setRequestMethod("GET");
+            myURLConnection.connect();
+
+            int responseCode = myURLConnection.getResponseCode();
+            InputStream is = (responseCode >= 200 && responseCode < 400)
+                    ? myURLConnection.getInputStream()
+                    : myURLConnection.getErrorStream();
+
+            if (is != null) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        System.out.println(line);
+                    }
+                }
+            }
+
+            if (responseCode >= 200 && responseCode < 400) {
+                System.out.println("SMS SEND TO " + mobile);
+            } else {
+                System.out.println("SMS Failed with HTTP code: " + responseCode);
+            }
+
+        } catch (IOException e) {
+            System.err.println("SMS Not SEND: " + e.getMessage());
+        }
+    }
 }
-
-
