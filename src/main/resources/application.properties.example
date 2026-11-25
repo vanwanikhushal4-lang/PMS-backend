@@ -1,13 +1,15 @@
-# Copy to application.properties and configure for your own environment.
-# The real application.properties is excluded from Git.
+# For local use, copy to an external ./config/application.properties.
+# For staging, inject credentials through secret storage and environment variables.
+# Boot serves the root context unless a deployment sets this path.
+# server.servlet.context-path=/SCM
 jdbc.driverClassName = com.mysql.cj.jdbc.Driver
 jdbc.url = jdbc:mysql://localhost:3306/scm
 jdbc.username = scm_user
 jdbc.password =
-hibernate.dialect = org.hibernate.dialect.MySQLDialect
-spring.jpa.hibernate.ddl-auto = update
-hibernate.show_sql = true
-hibernate.format_sql = true
+hibernate.dialect = org.hibernate.dialect.MySQL5Dialect
+spring.jpa.hibernate.ddl-auto = none
+hibernate.show_sql = false
+hibernate.format_sql = false
 
 hibernate.c3p0.min_size:5
 hibernate.c3p0.max_size:20

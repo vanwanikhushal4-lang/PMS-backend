@@ -1,6 +1,6 @@
 # SCM backend
 
-Java 8 Spring MVC and Hibernate application imported from the local SCM project. Maven packages the application as `SCM.war` for a compatible servlet container. The server renders JSP pages, so their static assets are included alongside the Java backend.
+SCM runs on Spring Boot 2.7.18 and packages the Spring MVC, Hibernate and JSP application as an executable WAR. Java sources target Java 11.
 
 ## Project layout
 
@@ -12,17 +12,14 @@ Java 8 Spring MVC and Hibernate application imported from the local SCM project.
 
 ## Configuration and build
 
-Use a JDK supporting Java 8 targets and Maven. Configure an SCM MySQL database and the deployment's attachment and barcode directories before starting the application.
+Use JDK 11 or 17 and Maven 3.9.9. Provide the existing SCM MySQL schema and configure storage before starting the application. For staging, keep credentials in the environment or external Spring configuration. Configure `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`. The example properties file lists legacy settings. Stage schema changes explicitly with `SPRING_JPA_HIBERNATE_DDL_AUTO=none`.
 
 ```sh
-cp src/main/resources/application.properties.example src/main/resources/application.properties
-# Edit application.properties locally with your deployment settings.
-mvn clean package
+mvn clean verify
+java -jar target/SCM.war
 ```
 
-Deploy `target/SCM.war` using the application's servlet-container configuration. The original deployment database, schema/data export, packaged WAR, dependency JARs, and IDE caches are not included. The supplied Maven descriptor is retained; dependency and deployment compatibility must be verified in your environment.
-
-The import was checked by compiling all 225 main Java sources with JDK 17, Java 8 targets, and the supplied SCM deployment libraries. Maven packaging and a database-backed application startup have not been tested. Three legacy characters in `UserActivityDaoImpl.java` were normalized to UTF-8, and the Maven source encoding is explicitly set to UTF-8.
+The executable WAR uses embedded Tomcat and serves the JSPs at the root context by default. Set `SERVER_SERVLET_CONTEXT_PATH=/SCM` when the staging ingress expects that prefix. Use the same context in the mobile API URL. For the versioned mobile API, see the [staging setup and acceptance checks](ops/mobile/README.md).
 
 Embedded credentials have been replaced with environment-variable reads in the published source:
 
