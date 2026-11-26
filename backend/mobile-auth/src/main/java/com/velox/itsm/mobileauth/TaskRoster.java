@@ -140,6 +140,15 @@ final class TaskRoster {
         }
     }
 
+    static boolean lockMember(Connection db, Accounts.Account actor, int memberId) throws SQLException {
+        try (PreparedStatement query = db.prepareStatement("SELECT l.LOGINID FROM LOGINMASTER l" + MEMBER + " AND l.LOGINID=? FOR UPDATE")) {
+            query.setString(1, actor.companyCode);
+            query.setString(2, actor.companyName);
+            query.setInt(3, memberId);
+            try (ResultSet row = query.executeQuery()) { return row.next(); }
+        }
+    }
+
     private static List<Candidate> roster(Connection db, Accounts.Account actor, String customer, String suite, String tool) throws SQLException {
         List<Candidate> options = new ArrayList<>();
         if (customer.isEmpty() || suite.isEmpty() || tool.isEmpty()) return options;

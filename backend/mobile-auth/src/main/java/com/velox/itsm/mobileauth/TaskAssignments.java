@@ -1,11 +1,13 @@
 package com.velox.itsm.mobileauth;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -90,7 +92,7 @@ final class TaskAssignments {
         db.setAutoCommit(false);
         try {
             lockAllocator(db);
-            JSONObject result = createLocked(db, actor, input, when);
+            JSONObject result = createLocked(db, actor, input, when, null);
             db.commit();
             return result;
         } catch (SQLException | RuntimeException failure) {
@@ -99,15 +101,109 @@ final class TaskAssignments {
         }
     }
 
-    private static JSONObject createLocked(Connection db, Accounts.Account actor, JSONObject input, LocalDateTime when) throws SQLException {
+    static List<JSONObject> batchDrafts(JSONObject input) throws InvalidBatchItem {
+        if (input.length() != 3 || !AssignedTasks.validId(input.opt("id")) || !(input.opt("requestKey") instanceof String)
+                || !input.getString("requestKey").matches("[A-Za-z0-9_-]{20,64}")) return null;
+        JSONArray drafts = input.optJSONArray("items");
+        if (drafts == null || drafts.length() < 2 || drafts.length() > 20) return null;
+        List<JSONObject> items = new ArrayList<>(drafts.length());
+        for (int index = 0; index < drafts.length(); index++) {
+            JSONObject raw = drafts.optJSONObject(index);
+            if (raw == null || raw.has("id") || raw.has("requestKey") || raw.length() != DRAFT_TEXT.length - 1) throw new InvalidBatchItem(index);
+            JSONObject item = new JSONObject(raw.toString()).put("id", input.getInt("id")).put("requestKey", input.getString("requestKey"));
+            if (!validDraft(item)) throw new InvalidBatchItem(index);
+            items.add(item);
+        }
+        return items;
+    }
+
+    static final class InvalidBatchItem extends Exception {
+        private static final long serialVersionUID = 1L;
+        final int index;
+
+        InvalidBatchItem(int index) { this.index = index; }
+    }
+
+    static JSONObject createBatch(Connection db, Accounts.Account actor, int project, String requestKey,
+                                  List<JSONObject> items, LocalDateTime when) throws SQLException {
+        db.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+        db.setAutoCommit(false);
+        try {
+            lockAllocator(db);
+            if (!Projects.lock(db, actor, project) || TaskRoster.profileId(db, actor, actor.fullname) != actor.id) {
+                db.rollback();
+                return null;
+            }
+            byte[] key = requestKey.getBytes(StandardCharsets.US_ASCII);
+            JSONArray normalized = new JSONArray().put(project);
+            for (JSONObject item : items) {
+                JSONArray draft = new JSONArray();
+                for (String field : DRAFT_TEXT) if (!"requestKey".equals(field)) draft.put(text(item, field));
+                normalized.put(draft);
+            }
+            String fingerprint = Secrets.tokenHash(normalized.toString());
+            JSONObject previous = batchReceipt(db, actor, project, key, fingerprint);
+            if (previous != null) {
+                db.commit();
+                return previous;
+            }
+            JSONObject projectFields = Projects.detail(db, actor, project).getJSONObject("item");
+            ProjectAssignment scope = new ProjectAssignment(projectFields, projectRoster(db, actor, projectFields));
+            JSONArray ids = new JSONArray();
+            for (int index = 0; index < items.size(); index++) {
+                JSONObject result = createLocked(db, actor, items.get(index), when, scope);
+                if (result == null || "rejected".equals(result.optString("kind"))) {
+                    db.rollback();
+                    return result == null ? null : result.put("itemIndex", index);
+                }
+                ids.put(result.getInt("taskId"));
+            }
+            try (PreparedStatement insert = db.prepareStatement("INSERT INTO scm_mobile_task_batch_submission"
+                    + " (LOGIN_ID,COMPANY_CODE,REQUEST_KEY,REQUEST_HASH,PROJECT_ID,TASK_IDS) VALUES (?,?,?,?,?,?)")) {
+                AssignedTasks.bind(insert, actor);
+                insert.setBytes(3, key);
+                insert.setString(4, fingerprint);
+                insert.setInt(5, project);
+                insert.setString(6, ids.toString());
+                insert.executeUpdate();
+            }
+            db.commit();
+            return batchCreated(project, ids);
+        } catch (SQLException | RuntimeException failure) {
+            db.rollback();
+            throw failure;
+        }
+    }
+
+    private static JSONObject batchReceipt(Connection db, Accounts.Account actor, int project, byte[] key, String fingerprint) throws SQLException {
+        try (PreparedStatement query = db.prepareStatement("SELECT PROJECT_ID,REQUEST_HASH,TASK_IDS FROM scm_mobile_task_batch_submission"
+                + " WHERE LOGIN_ID=? AND COMPANY_CODE=? AND REQUEST_KEY=?")) {
+            AssignedTasks.bind(query, actor);
+            query.setBytes(3, key);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next()) return null;
+                return project == row.getInt("PROJECT_ID") && fingerprint.equals(row.getString("REQUEST_HASH"))
+                    ? batchCreated(project, new JSONArray(row.getString("TASK_IDS"))) : rejected("task-assignment-conflict");
+            }
+        }
+    }
+
+    private static JSONObject batchCreated(int project, JSONArray ids) {
+        return new JSONObject().put("kind", "daywise-tasks-created").put("projectId", project).put("taskIds", ids);
+    }
+
+    private static JSONObject createLocked(Connection db, Accounts.Account actor, JSONObject input, LocalDateTime when, ProjectAssignment batch) throws SQLException {
         int projectId = input.optInt("id", 0);
+        boolean single = batch == null;
         JSONObject context;
         String function;
         String responsibility;
         if (projectId > 0) {
-            JSONObject found = Projects.detail(db, actor, projectId);
-            if (found == null || TaskRoster.profileId(db, actor, actor.fullname) != actor.id) return null;
-            context = found.getJSONObject("item");
+            if (single) {
+                JSONObject found = Projects.detail(db, actor, projectId);
+                if (found == null || TaskRoster.profileId(db, actor, actor.fullname) != actor.id) return null;
+                context = found.getJSONObject("item");
+            } else context = batch.fields;
             function = context.getString("function");
             responsibility = context.getString("responsibility");
         } else {
@@ -118,17 +214,20 @@ final class TaskAssignments {
         }
         String customer = text(context, "customer"), suite = text(context, "suite"), tool = text(context, "tool");
         String requestKey = text(input, "requestKey");
-        JSONArray normalized = new JSONArray().put(projectId);
-        if (projectId == 0) normalized.put(customer).put(suite).put(tool).put(function).put(responsibility);
-        for (String key : DRAFT_TEXT) normalized.put(text(input, key));
-        String fingerprint = Secrets.tokenHash(normalized.toString());
-        JSONObject receipt = receipt(db, actor, requestKey, fingerprint, projectId);
-        if (receipt != null) return receipt;
-        List<TaskRoster.Candidate> roster = projectId > 0 ? projectRoster(db, actor, context)
+        String fingerprint = "";
+        if (single) {
+            JSONArray normalized = new JSONArray().put(projectId);
+            if (projectId == 0) normalized.put(customer).put(suite).put(tool).put(function).put(responsibility);
+            for (String key : DRAFT_TEXT) normalized.put(text(input, key));
+            fingerprint = Secrets.tokenHash(normalized.toString());
+            JSONObject receipt = receipt(db, actor, requestKey, fingerprint, projectId);
+            if (receipt != null) return receipt;
+        }
+        List<TaskRoster.Candidate> roster = !single ? batch.roster : projectId > 0 ? projectRoster(db, actor, context)
             : TaskRoster.forProject(db, actor, customer, suite, tool);
         if (projectId == 0 && roster.isEmpty()) return null;
         TaskRoster.Candidate assignee = TaskRoster.find(roster, text(input, "candidate"));
-        if (assignee == null) return rejected("candidate-unavailable");
+        if (assignee == null || (!single && !TaskRoster.lockMember(db, actor, assignee.id))) return rejected("candidate-unavailable");
         BigDecimal weight = new BigDecimal(text(input, "weight"));
         String title = HtmlUtils.htmlEscape(text(input, "module"), "UTF-8");
         String description = HtmlUtils.htmlEscape(text(input, "description"), "UTF-8");
@@ -160,13 +259,26 @@ final class TaskAssignments {
         grant(db, actor, taskId, assignee.id);
         grant(db, actor, taskId, TaskRoster.profileId(db, actor, assignee.lead));
         grant(db, actor, taskId, TaskRoster.profileId(db, actor, assignee.manager));
-        try (PreparedStatement insert = db.prepareStatement(
-                "INSERT INTO scm_mobile_task_submission (LOGIN_ID,COMPANY_CODE,REQUEST_KEY,REQUEST_HASH,TASK_ID) VALUES (?,?,?,?,?)")) {
-            AssignedTasks.bind(insert, actor);
-            insert.setString(3, requestKey);
-            insert.setString(4, fingerprint);
-            insert.setInt(5, taskId);
-            insert.executeUpdate();
+        if (single) {
+            try (PreparedStatement insert = db.prepareStatement(
+                    "INSERT INTO scm_mobile_task_submission (LOGIN_ID,COMPANY_CODE,REQUEST_KEY,REQUEST_HASH,TASK_ID) VALUES (?,?,?,?,?)")) {
+                AssignedTasks.bind(insert, actor);
+                insert.setString(3, requestKey);
+                insert.setString(4, fingerprint);
+                insert.setInt(5, taskId);
+                insert.executeUpdate();
+            }
+        } else {
+            try (PreparedStatement insert = db.prepareStatement("INSERT INTO scm_mobile_task_assignment_outbox"
+                    + " (TASK_ID,COMPANY_CODE,ACTOR_LOGIN_ID,ASSIGNEE_LOGIN_ID,REQUEST_KEY,TASK_TITLE) VALUES (?,?,?,?,?,?)")) {
+                insert.setInt(1, taskId);
+                insert.setString(2, actor.companyCode);
+                insert.setInt(3, actor.id);
+                insert.setInt(4, assignee.id);
+                insert.setBytes(5, requestKey.getBytes(StandardCharsets.US_ASCII));
+                insert.setString(6, text(input, "module"));
+                insert.executeUpdate();
+            }
         }
         return created(projectId, taskId);
     }
@@ -236,9 +348,19 @@ final class TaskAssignments {
         return new JSONObject().put("kind", "task-reassigned").put("taskId", id);
     }
 
-    private static List<TaskRoster.Candidate> projectRoster(Connection db, Accounts.Account actor, JSONObject project) throws SQLException {
+    static List<TaskRoster.Candidate> projectRoster(Connection db, Accounts.Account actor, JSONObject project) throws SQLException {
         if (project.getString("function").isEmpty() || project.getString("responsibility").isEmpty()) return java.util.Collections.emptyList();
         return TaskRoster.forProject(db, actor, project.getString("customer"), project.getString("suite"), project.getString("tool"));
+    }
+
+    private static final class ProjectAssignment {
+        final JSONObject fields;
+        final List<TaskRoster.Candidate> roster;
+
+        ProjectAssignment(JSONObject fields, List<TaskRoster.Candidate> roster) {
+            this.fields = fields;
+            this.roster = roster;
+        }
     }
 
     private static Task load(Connection db, Accounts.Account actor, int id, boolean lock) throws SQLException {

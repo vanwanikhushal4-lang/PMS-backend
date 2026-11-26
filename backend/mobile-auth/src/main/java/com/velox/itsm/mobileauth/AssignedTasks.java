@@ -120,9 +120,9 @@ final class AssignedTasks {
 
     static JSONObject orderPage(Connection db, Accounts.Account account, int order, int before) throws SQLException {
         if (!PublishedProjects.hasOrder(db, account, order)) return null;
-        String sql = TASK_FIELDS + SCOPED + " AND EXISTS(SELECT 1" + PublishedProjects.ORDER_SCOPE + PublishedProjects.ORDER_FILTER
-            + " AND p.SR_NO=? AND TRIM(p.customername)=TRIM(t.CUSTOMERNAME)"
-            + " AND TRIM(p.ProductSuitName)=TRIM(t.PRODUCTSUIT) AND TRIM(p.SecurityToolName)=TRIM(t.PRODUCTTOOL))"
+        String sql = TASK_FIELDS + SCOPED + " AND EXISTS(SELECT 1" + PublishedProjects.ORDER_SCOPE
+            + " JOIN scm_mobile_project_task l ON l.PROJECT_ID=g.PROJECT_ID AND l.COMPANY_CODE=g.COMPANY_CODE"
+            + PublishedProjects.ORDER_FILTER + " AND p.SR_NO=? AND l.TASK_ID=t.SR_NO)"
             + (before == 0 ? "" : " AND t.SR_NO<?") + " ORDER BY t.SR_NO DESC LIMIT " + (PAGE_SIZE + 1);
         try (PreparedStatement query = db.prepareStatement(sql)) {
             query.setInt(1, account.id);
@@ -173,7 +173,7 @@ final class AssignedTasks {
         }
     }
 
-    static JSONObject workLog(Connection db, Accounts.Account account, int id, String today) throws SQLException {
+    static JSONObject workLog(Connection db, Accounts.Account account, int id, int before, String today) throws SQLException {
         String authorized = "SELECT t.SR_NO" + OWNED_HISTORY + " AND t.SR_NO=?";
         boolean completed;
         try (PreparedStatement query = db.prepareStatement("SELECT t.STATUS" + OWNED_HISTORY + " AND t.SR_NO=?")) {
@@ -186,6 +186,7 @@ final class AssignedTasks {
         }
         String sql = "SELECT w.SR_NO, w.DATE, w.TODAYS_PROGRESS, w.STATUS, w.FULL_NAME FROM Update_Todays_Progress w"
             + " WHERE w.TASK_ID=? AND w.TASK_TYPE='General' AND EXISTS (" + authorized + ")"
+            + (before > 0 ? " AND w.SR_NO<?" : "")
             + " ORDER BY w.SR_NO DESC LIMIT " + (LOG_LIMIT + 1);
         try (PreparedStatement query = db.prepareStatement(sql)) {
             query.setString(1, Integer.toString(id));
@@ -193,6 +194,7 @@ final class AssignedTasks {
             query.setString(3, account.companyCode);
             query.setString(4, account.fullname);
             query.setInt(5, id);
+            if (before > 0) query.setInt(6, before);
             try (ResultSet rows = query.executeQuery()) {
                 JSONArray items = new JSONArray();
                 while (items.length() < LOG_LIMIT && rows.next()) {
@@ -200,10 +202,12 @@ final class AssignedTasks {
                         .put("note", label(rows, "TODAYS_PROGRESS")).put("status", label(rows, "STATUS"))
                         .put("author", label(rows, "FULL_NAME")));
                 }
+                boolean hasMore = items.length() == LOG_LIMIT && rows.next();
                 return new JSONObject().put("kind", "task-work-log").put("taskId", id)
                     .put("date", today).put("completed", completed)
                     .put("loggedToday", !completed && TaskProgress.hasEntry(db, id, today))
-                    .put("items", items).put("hasMore", items.length() == LOG_LIMIT && rows.next());
+                    .put("items", items).put("hasMore", hasMore)
+                    .put("next", hasMore ? items.getJSONObject(LOG_LIMIT - 1).getInt("id") : JSONObject.NULL);
             }
         }
     }

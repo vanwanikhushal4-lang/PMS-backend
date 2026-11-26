@@ -54,7 +54,7 @@ final class TaskDates {
             || "Support Manager".equalsIgnoreCase(account.role);
     }
 
-    static JSONObject detail(Connection db, Accounts.Account account, int id) throws SQLException {
+    static JSONObject detail(Connection db, Accounts.Account account, int id, int historyBefore) throws SQLException {
         Schedule schedule = load(db, account, id, false);
         if (schedule == null) return null;
         JSONObject data = new JSONObject().put("kind", "task-dates").put("taskId", id)
@@ -69,12 +69,13 @@ final class TaskDates {
         try (PreparedStatement query = db.prepareStatement(
                 "SELECT SR_NO, START_DATE, REVISE_START_DATE, END_DATE, REVISE_END_DATE, APPROVED_DATE, APPROVED_BY, REVISE_REASON"
                 + " FROM ReviseDateHistory WHERE TASK_ID=? AND EXISTS (SELECT t.SR_NO" + SCOPED_TASK
-                + ") ORDER BY SR_NO DESC LIMIT " + (HISTORY_LIMIT + 1))) {
+                + ")" + (historyBefore == 0 ? "" : " AND SR_NO<?") + " ORDER BY SR_NO DESC LIMIT " + (HISTORY_LIMIT + 1))) {
             query.setString(1, Integer.toString(id));
             query.setInt(2, account.id);
             query.setString(3, account.companyCode);
             query.setString(4, account.fullname);
             query.setInt(5, id);
+            if (historyBefore > 0) query.setInt(6, historyBefore);
             try (ResultSet rows = query.executeQuery()) {
                 while (history.length() < HISTORY_LIMIT && rows.next()) {
                     history.put(new JSONObject().put("id", rows.getInt("SR_NO"))
@@ -83,7 +84,9 @@ final class TaskDates {
                         .put("approvedAt", value(rows, "APPROVED_DATE")).put("by", value(rows, "APPROVED_BY"))
                         .put("reason", HtmlUtils.htmlUnescape(value(rows, "REVISE_REASON"))));
                 }
-                return data.put("history", history).put("hasMore", history.length() == HISTORY_LIMIT && rows.next());
+                boolean hasMore = history.length() == HISTORY_LIMIT && rows.next();
+                return data.put("history", history).put("hasMore", hasMore)
+                    .put("historyNext", hasMore ? history.getJSONObject(HISTORY_LIMIT - 1).getInt("id") : JSONObject.NULL);
             }
         }
     }
@@ -96,12 +99,11 @@ final class TaskDates {
             .put("canApprove", schedule.canApprove(account));
     }
 
-    static Result request(Connection db, Accounts.Account account, int id, LocalDate start, LocalDate due,
-                          String reason, LocalDateTime now) throws SQLException {
+    static Result request(Connection db, Accounts.Account account, int id, Proposal proposal, LocalDateTime now) throws SQLException {
         db.setAutoCommit(false);
         try {
             Schedule row = load(db, account, id, true);
-            Result result = row == null ? Result.MISSING : requestLocked(db, account, id, row, start, due, reason, now);
+            Result result = row == null ? Result.MISSING : requestLocked(db, account, id, row, proposal, now);
             db.commit();
             return result;
         } catch (SQLException | RuntimeException failure) {
@@ -111,9 +113,12 @@ final class TaskDates {
     }
 
     private static Result requestLocked(Connection db, Accounts.Account account, int id, Schedule row,
-                                        LocalDate start, LocalDate due, String reason, LocalDateTime now) throws SQLException {
-        String mode = row.requestMode(account);
+                                        Proposal proposal, LocalDateTime now) throws SQLException {
         if (!row.isAssignee(account) && !row.isTeamLead(account)) return Result.MISSING;
+        if (!proposal.revision.isEmpty() && !proposal.revision.equals(row.revision(id))) return Result.CHANGED;
+        String mode = row.requestMode(account);
+        LocalDate start = proposal.start, due = proposal.due;
+        String reason = proposal.reason;
         if ("none".equals(mode)) return Result.CHANGED;
         if (start != null && !"schedule".equals(mode)) return Result.MISSING;
         if (start != null && reason.isEmpty()) return Result.INVALID_RANGE;
@@ -146,8 +151,7 @@ final class TaskDates {
                 Schedule row = load(db, account, id, true);
                 Result result;
                 if (row == null || !row.isTeamLead(account)) result = Result.MISSING;
-                else if (!proposal.revision.equals(row.revision(id))) result = Result.CHANGED;
-                else result = requestLocked(db, account, id, row, proposal.start, proposal.due, proposal.reason, now);
+                else result = requestLocked(db, account, id, row, proposal, now);
                 if (result != Result.SAVED) {
                     db.rollback();
                     return new Rejection(result, id);

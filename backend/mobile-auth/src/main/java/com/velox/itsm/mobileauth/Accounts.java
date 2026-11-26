@@ -5,7 +5,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Map;
@@ -54,6 +53,18 @@ public final class Accounts {
         }
     }
 
+    boolean recordSignIn(Account account, long at) throws SQLException {
+        try (Connection db = source.getConnection()) {
+            return LoginHistory.record(db, account, at);
+        }
+    }
+
+    JSONObject loginHistory(Account account, int before) throws SQLException {
+        try (Connection db = source.getConnection()) {
+            return LoginHistory.self(db, account, before);
+        }
+    }
+
     JSONObject profile(Account account) throws SQLException {
         try (Connection db = source.getConnection(); PreparedStatement query = db.prepareStatement(
                 "SELECT EMAIL, PHONE, LOCATION, BRANCH, DEPARTMENT, SUB_DEPARTMENT FROM LOGINMASTER WHERE LOGINID=? AND COMPANY=?")) {
@@ -74,14 +85,23 @@ public final class Accounts {
             switch (action) {
                 case "projects/detail": return Projects.detail(db, account, input.getInt("id"));
                 case "projects/records": return ProjectRecords.list(db, account, input.getInt("id"));
+                case "projects/records/page": return ProjectRecords.page(db, account, input);
                 case "projects/records/detail": return ProjectRecords.detail(db, account, input);
+                case "projects/kickoff/register": return KickoffRegister.page(db, account, input);
                 case "projects/records/review-queue": return ProjectReview.queue(db, account, ProjectRecords.Kind.from(input.get("scope")),
                     ProjectReview.Queue.from(input), input.optInt("before"));
                 case "projects/tasks": return AssignedTasks.projectPage(db, account, input);
+                case "projects/main-tasks": return MainTasks.page(db, account, input);
                 case "projects/favorite": return Projects.favorite(db, account, input.getInt("id"), input.getBoolean("favorite"));
                 case "projects/create-options": return ProjectCreation.options(db, account, input.optString("query"), input.optString("functionQuery"));
                 default: return Projects.page(db, account, input);
             }
+        }
+    }
+
+    JSONArray kickoffExportRows(Account account, JSONObject input) throws SQLException {
+        try (Connection db = source.getConnection()) {
+            return KickoffRegister.exportRows(db, account, input);
         }
     }
 
@@ -153,6 +173,23 @@ public final class Accounts {
         }
     }
 
+    JSONObject mainTaskOptions(Account account, JSONObject input) throws SQLException {
+        try (Connection db = source.getConnection()) {
+            return MainTasks.options(db, account, input);
+        }
+    }
+
+    JSONObject createMainTask(Account account, MainTasks.Draft draft) throws SQLException {
+        for (int attempt = 0; ; attempt++) {
+            try (Connection db = source.getConnection()) {
+                return MainTasks.create(db, account, draft);
+            } catch (SQLException failure) {
+                // Retry a deadlock or concurrent use of this actor's receipt key in another project.
+                if (!allocationCollision(failure) || attempt >= 2) throw failure;
+            }
+        }
+    }
+
     JSONObject standaloneOptions(Account account, JSONObject context, String query) throws SQLException {
         try (Connection db = source.getConnection()) {
             return TaskAssignments.standaloneOptions(db, account, context, query);
@@ -165,6 +202,16 @@ public final class Accounts {
                 return TaskAssignments.create(db, account, input, when);
             } catch (SQLException failure) {
                 // A legacy MAX+1 writer does not take the mobile allocator lock.
+                if (!allocationCollision(failure) || attempt >= 2) throw failure;
+            }
+        }
+    }
+
+    JSONObject createTaskBatch(Account account, int project, String key, java.util.List<JSONObject> items, LocalDateTime when) throws SQLException {
+        for (int attempt = 0; ; attempt++) {
+            try (Connection db = source.getConnection()) {
+                return TaskAssignments.createBatch(db, account, project, key, items, when);
+            } catch (SQLException failure) {
                 if (!allocationCollision(failure) || attempt >= 2) throw failure;
             }
         }
@@ -186,9 +233,9 @@ public final class Accounts {
         }
     }
 
-    JSONObject workLog(Account account, int taskId, String today) throws SQLException {
+    JSONObject workLog(Account account, int taskId, int before, String today) throws SQLException {
         try (Connection db = source.getConnection()) {
-            return AssignedTasks.workLog(db, account, taskId, today);
+            return AssignedTasks.workLog(db, account, taskId, before, today);
         }
     }
 
@@ -206,15 +253,15 @@ public final class Accounts {
         }
     }
 
-    JSONObject taskDates(Account account, int taskId) throws SQLException {
+    JSONObject taskDates(Account account, int taskId, int historyBefore) throws SQLException {
         try (Connection db = source.getConnection()) {
-            return TaskDates.detail(db, account, taskId);
+            return TaskDates.detail(db, account, taskId, historyBefore);
         }
     }
 
-    TaskDates.Result requestDates(Account account, int taskId, LocalDate start, LocalDate due, String reason, LocalDateTime now) throws SQLException {
+    TaskDates.Result requestDates(Account account, int taskId, TaskDates.Proposal proposal, LocalDateTime now) throws SQLException {
         try (Connection db = source.getConnection()) {
-            return TaskDates.request(db, account, taskId, start, due, reason, now);
+            return TaskDates.request(db, account, taskId, proposal, now);
         }
     }
 
@@ -299,6 +346,8 @@ public final class Accounts {
         boolean projectWorkspace() { return projectAccess || projectCreate || purchaseOrderAccess; }
         boolean publishingAccess() { return purchaseOrderAccess || ((projectAccess || projectCreate) && taskAccess); }
         boolean taskWorkspace() { return taskAccess || TaskRoster.canCreate(this); }
+        boolean canReadMainTasks() { return projectAccess || projectCreate; }
+        boolean canCreateProjectTask() { return canReadMainTasks() && TaskRoster.canCreate(this); }
         boolean hasSidebarScope(String scope) {
             for (String token : sidebarScope.split(",")) if (scope.equals(token.trim())) return true;
             return false;
@@ -311,10 +360,13 @@ public final class Accounts {
             if (ProjectReview.allowed(this, ProjectRecords.Kind.REQUIREMENT)) capabilities.put("projects.requirement-review");
             if (ProjectReview.allowed(this, ProjectRecords.Kind.UNDERSTANDING)) capabilities.put("projects.understanding-review");
             if (ProjectReview.canListOwnRequirements(this)) capabilities.put("projects.requirements-submitted");
-            if (ProjectKickoff.allowed(this)) capabilities.put("projects.kickoff-schedule");
-            if (taskWorkspace()) capabilities.put("tasks.assigned-by-me").put("tasks.assigned-to-me");
-            if ((projectAccess || projectCreate) && TaskRoster.canCreate(this)) capabilities.put("tasks.create");
+            if (ProjectKickoff.allowed(this)) capabilities.put("projects.kickoff-schedule").put("projects.kickoff-register").put("projects.kickoff-export");
+            if (taskWorkspace()) capabilities.put("tasks.assigned-by-me").put("tasks.assigned-to-me").put("tasks.dates.request-revision");
+            if (canCreateProjectTask()) capabilities.put("tasks.create");
             if (TaskRoster.canCreate(this)) capabilities.put("tasks.create-standalone");
+            capabilities.put("account.history.self");
+            if (canReadMainTasks()) capabilities.put("tasks.main.read");
+            if (canCreateProjectTask()) capabilities.put("tasks.main.create").put("tasks.create-batch");
             return new JSONObject().put("username", username).put("displayName", fullname).put("role", role).put("designation", designation)
                 .put("companyCode", companyCode).put("companyName", companyName).put("capabilities", capabilities);
         }

@@ -61,11 +61,11 @@ public final class AuthService implements AutoCloseable {
     public Reply dispatch(String action, JSONObject input, String bearer, String remote) throws SQLException, Unavailable {
         long now = clock.getAsLong();
         switch (action) {
-            case "session": case "sign-out": case "workspace": case "profile":
-            case "projects/list": case "projects/detail": case "projects/records": case "projects/records/detail":
+            case "session": case "sign-out": case "workspace": case "profile": case "profile/login-history":
+            case "projects/list": case "projects/detail": case "projects/records": case "projects/records/page": case "projects/records/detail":
             case "projects/records/review-queue": case "projects/records/review":
-            case "projects/kickoff/options":
-            case "projects/tasks": case "projects/favorite":
+            case "projects/kickoff/options": case "projects/kickoff/register": case "projects/kickoff/export":
+            case "projects/tasks": case "projects/main-tasks": case "projects/favorite":
             case "projects/create-options": case "projects/create":
             case "projects/publishing/tree": case "projects/publishing/orders": case "projects/publishing/order": case "projects/publishing/tasks":
             case "projects/attachments/list": case "projects/attachments/download":
@@ -74,7 +74,8 @@ public final class AuthService implements AutoCloseable {
             case "tasks/dates/list": case "tasks/dates/detail": case "tasks/dates/request": case "tasks/dates/approve":
             case "tasks/dates/request-batch": case "tasks/dates/approve-batch":
             case "tasks/assignments/list": case "tasks/assignments/project-options": case "tasks/assignments/options":
-            case "tasks/assignments/create": case "tasks/assignments/reassign": case "tasks/assignments/reassign-bulk":
+            case "tasks/assignments/create": case "tasks/assignments/main-options": case "tasks/assignments/create-main": case "tasks/assignments/create-daywise-batch":
+            case "tasks/assignments/reassign": case "tasks/assignments/reassign-bulk":
             case "tasks/assignments/contexts": case "tasks/assignments/standalone-options": case "tasks/assignments/standalone-create":
                 return session(action, input, bearer, now);
             default: break;
@@ -247,10 +248,15 @@ public final class AuthService implements AutoCloseable {
                 JSONObject profile = accounts.profile(account);
                 result = profile == null ? rejected(401, "expired") : reply(200, profile);
                 break;
-            case "projects/list": case "projects/detail": case "projects/records": case "projects/records/detail":
+            case "profile/login-history":
+                if (!LoginHistory.valid(input)) return rejected(400, "invalid-filter");
+                if (!take("profile/history/" + key, 60, now)) return rejected(429, "rate-limited");
+                result = reply(200, accounts.loginHistory(account, input.optInt("before")));
+                break;
+            case "projects/list": case "projects/detail": case "projects/records": case "projects/records/page": case "projects/records/detail":
             case "projects/records/review-queue": case "projects/records/review":
-            case "projects/kickoff/options":
-            case "projects/tasks": case "projects/favorite":
+            case "projects/kickoff/options": case "projects/kickoff/register": case "projects/kickoff/export":
+            case "projects/tasks": case "projects/main-tasks": case "projects/favorite":
             case "projects/create-options": case "projects/create":
             case "projects/publishing/tree": case "projects/publishing/orders": case "projects/publishing/order": case "projects/publishing/tasks":
             case "projects/attachments/list": case "projects/attachments/download":
@@ -261,7 +267,8 @@ public final class AuthService implements AutoCloseable {
             case "tasks/dates/list": case "tasks/dates/detail": case "tasks/dates/request": case "tasks/dates/approve":
             case "tasks/dates/request-batch": case "tasks/dates/approve-batch":
             case "tasks/assignments/list": case "tasks/assignments/project-options": case "tasks/assignments/options":
-            case "tasks/assignments/create": case "tasks/assignments/reassign": case "tasks/assignments/reassign-bulk":
+            case "tasks/assignments/create": case "tasks/assignments/main-options": case "tasks/assignments/create-main": case "tasks/assignments/create-daywise-batch":
+            case "tasks/assignments/reassign": case "tasks/assignments/reassign-bulk":
             case "tasks/assignments/contexts": case "tasks/assignments/standalone-options": case "tasks/assignments/standalone-create":
                 result = tasks(action, input, key, account, now);
                 break;
@@ -278,6 +285,20 @@ public final class AuthService implements AutoCloseable {
     }
 
     private Reply projects(String action, JSONObject input, String key, Account account, long now) throws SQLException {
+        if ("projects/kickoff/register".equals(action) || "projects/kickoff/export".equals(action)) {
+            if (!ProjectKickoff.allowed(account)) return rejected(403, "forbidden");
+            boolean export = action.endsWith("/export");
+            if (!take((export ? "kickoff/export/" : "projects/") + key, export ? 12 : 100, now)) return rejected(429, "rate-limited");
+            if (!KickoffRegister.valid(input, export)) return rejected(400, "invalid-filter");
+            if (!export) return reply(200, accounts.projects(account, input, action));
+            JSONArray rows = accounts.kickoffExportRows(account, input);
+            if (rows.length() > KickoffRegister.EXPORT_LIMIT) return rejected(413, "kickoff-export-too-large");
+            try { return new Reply(200, null, KickoffRegister.export(rows, input.getString("format"))); }
+            catch (IOException failure) {
+                LOG.warning("SCM mobile kickoff export unavailable: " + failure.getClass().getSimpleName());
+                return rejected(503, "kickoff-export-unavailable");
+            }
+        }
         if ("projects/kickoff/options".equals(action)) {
             if (!ProjectKickoff.allowed(account)) return rejected(403, "forbidden");
             if (!take("projects/" + key, 100, now)) return rejected(429, "rate-limited");
@@ -300,7 +321,8 @@ public final class AuthService implements AutoCloseable {
         boolean creating = "projects/create".equals(action);
         boolean options = "projects/create-options".equals(action);
         if (!account.projectWorkspace() || ((creating || options) && !account.projectCreate)
-                || ("projects/tasks".equals(action) && !account.taskWorkspace())) return rejected(403, "forbidden");
+                || ("projects/tasks".equals(action) && !account.taskWorkspace())
+                || ("projects/main-tasks".equals(action) && !account.canReadMainTasks())) return rejected(403, "forbidden");
         if (!take("projects/" + key, 100, now)) return rejected(429, "rate-limited");
         if ("projects/records/review-queue".equals(action) || "projects/records/review".equals(action)) {
             boolean queue = action.endsWith("-queue");
@@ -372,8 +394,10 @@ public final class AuthService implements AutoCloseable {
         if (action.startsWith("tasks/assignments/") && !"tasks/assignments/list".equals(action)) return assignments(action, input, account, now);
         if (action.startsWith("tasks/dates/")) return dates(action, input, account, now);
         if ("tasks/work-log".equals(action)) {
-            if (input.length() != 1 || !AssignedTasks.validId(input.opt("id"))) return rejected(400, "invalid-filter");
-            JSONObject log = accounts.workLog(account, input.getInt("id"), TaskProgress.date(TaskProgress.localTime(now)));
+            boolean paged = input.has("before");
+            if (input.length() != (paged ? 2 : 1) || !AssignedTasks.validId(input.opt("id"))
+                    || (paged && !AssignedTasks.validId(input.opt("before")))) return rejected(400, "invalid-filter");
+            JSONObject log = accounts.workLog(account, input.getInt("id"), input.optInt("before"), TaskProgress.date(TaskProgress.localTime(now)));
             return log == null ? rejected(404, "task-not-found") : reply(200, log);
         }
         if ("tasks/progress".equals(action) || "tasks/complete".equals(action)) return updateTask(action, input, account, now);
@@ -386,6 +410,27 @@ public final class AuthService implements AutoCloseable {
     }
 
     private Reply assignments(String action, JSONObject input, Account account, long now) throws SQLException {
+        if ("tasks/assignments/create-daywise-batch".equals(action)) {
+            if (!account.canCreateProjectTask()) return rejected(403, "forbidden");
+            try {
+                java.util.List<JSONObject> items = TaskAssignments.batchDrafts(input);
+                if (items == null) return rejected(400, "invalid-task-draft");
+                return assignmentReply(accounts.createTaskBatch(account, input.getInt("id"), input.getString("requestKey"),
+                    items, TaskProgress.localTime(now)), "project-not-found");
+            } catch (TaskAssignments.InvalidBatchItem invalid) {
+                return reply(400, TaskAssignments.rejected("invalid-task-draft").put("itemIndex", invalid.index));
+            }
+        }
+        if ("tasks/assignments/create-main".equals(action) || "tasks/assignments/main-options".equals(action)) {
+            if (!account.canCreateProjectTask()) return rejected(403, "forbidden");
+            if ("tasks/assignments/main-options".equals(action)) {
+                if (!MainTasks.validOptions(input)) return rejected(400, "invalid-filter");
+                return assignmentReply(accounts.mainTaskOptions(account, input), "project-not-found");
+            }
+            MainTasks.Draft draft = MainTasks.draft(input);
+            if (draft == null) return rejected(400, "invalid-task-draft");
+            return assignmentReply(accounts.createMainTask(account, draft), "project-not-found");
+        }
         if ("tasks/assignments/reassign-bulk".equals(action)) {
             java.util.Map<Integer, JSONObject> items = input.length() == 1 ? TaskAssignments.bulkItems(input.optJSONArray("items")) : null;
             if (items == null) return rejected(400, "invalid-filter");
@@ -458,8 +503,10 @@ public final class AuthService implements AutoCloseable {
         if (!AssignedTasks.validId(input.opt("id"))) return rejected(400, "invalid-filter");
         int id = input.getInt("id");
         if ("tasks/dates/detail".equals(action)) {
-            if (input.length() != 1) return rejected(400, "invalid-filter");
-            JSONObject dates = accounts.taskDates(account, id);
+            boolean paging = input.has("historyBefore");
+            if (input.length() != (paging ? 2 : 1) || (paging && !AssignedTasks.validId(input.opt("historyBefore"))))
+                return rejected(400, "invalid-filter");
+            JSONObject dates = accounts.taskDates(account, id, input.optInt("historyBefore"));
             return dates == null ? rejected(404, "task-not-found") : reply(200, dates);
         }
         boolean approve = "tasks/dates/approve".equals(action);
@@ -470,12 +517,14 @@ public final class AuthService implements AutoCloseable {
             result = accounts.approveDates(account, id, revision, TaskProgress.localTime(now));
         } else {
             for (String key : input.keySet()) {
-                if (!("id".equals(key) || "start".equals(key) || "due".equals(key) || "reason".equals(key))) return rejected(400, "invalid-filter");
+                if (!("id".equals(key) || "start".equals(key) || "due".equals(key) || "reason".equals(key) || "revision".equals(key)))
+                    return rejected(400, "invalid-filter");
             }
+            if (input.has("revision") && !TaskAssignments.token(input.opt("revision"))) return rejected(400, "invalid-filter");
             TaskDates.Proposal proposal = dateProposal(input);
             TaskDates.Result error = dateProposalError(input, proposal);
             if (error != null) return dateRejected(error, 0);
-            result = accounts.requestDates(account, id, proposal.start, proposal.due, proposal.reason, TaskProgress.localTime(now));
+            result = accounts.requestDates(account, id, proposal, TaskProgress.localTime(now));
         }
         return result == TaskDates.Result.SAVED
             ? reply(200, new JSONObject().put("kind", approve ? "task-dates-approved" : "task-dates-requested").put("taskId", id))
@@ -559,7 +608,18 @@ public final class AuthService implements AutoCloseable {
         if (account == null) return rejected(410, "expired");
         String token = secrets.token();
         long until = now + SESSION_TTL;
-        if (!sessions.put(Secrets.tokenHash(token), new Session(new Reference(account), until), now)) return rejected(503, "account-unavailable");
+        String key = Secrets.tokenHash(token);
+        Session issued = new Session(new Reference(account), until);
+        if (!sessions.put(key, issued, now)) return rejected(503, "account-unavailable");
+        try {
+            if (!accounts.recordSignIn(account, now)) {
+                sessions.remove(key, issued);
+                return rejected(410, "expired");
+            }
+        } catch (SQLException e) {
+            sessions.remove(key, issued);
+            throw e;
+        }
         return reply(200, authenticated(account, until).put("sessionToken", token));
     }
     private JSONObject authenticated(Account account, long until) {

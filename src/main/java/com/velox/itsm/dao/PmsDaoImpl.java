@@ -3675,26 +3675,7 @@ public class PmsDaoImpl extends AbstractDao<Integer, FORM3> implements PmsDao {
 		String status = null;
 		String taskStatus = "Pending";
 		try {
-			// Adding Sr_no
-			Criteria crit = sessionFactory.getCurrentSession().createCriteria(MainTaskDetails.class)
-					.setProjection(Projections.max("SR_NO"));
-			Integer srno1 = (Integer) crit.uniqueResult();
-			int srno = 0;
-			//// //System.out.println(" SRNO IS: " + srno1);
-
-			if (srno1 != null) {
-				srno = srno1.intValue();
-				srno = srno + 1;
-				//// //System.out.println("IN IF SRNO IS: " + srno);
-			} else {
-				srno = 1;
-				//// //System.out.println("IN ELSE SRNO IS: " + srno);
-			}
-
 			MainTaskDetails Mtask = new MainTaskDetails();
-
-			Mtask.setSR_NO(srno);
-
 			Mtask.setFUNCTION_NAME(functionName);
 			Mtask.setMODULE_NAME(moduleName);
 			Mtask.setRESPONSIBILITY(responsibility);

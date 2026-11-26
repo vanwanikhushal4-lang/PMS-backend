@@ -27,6 +27,14 @@ printf 'Staging output: %s\n' "$base"
 "$root/tools/build_mobile_auth.sh" "$base"
 mkdir -p "$base"/{conf,logs,temp,work,webapps/scm-auth-qa/WEB-INF/{classes,lib}}
 cp -R "$tomcat/conf/." "$base/conf/"
+# The fixture discovers Spring's initializer and serves no JSP tag libraries.
+cat > "$base/conf/context.xml" <<'CONFIG'
+<Context>
+ <JarScanner scanClassPath="false">
+  <JarScanFilter defaultTldScan="false" defaultPluggabilityScan="false" pluggabilityScan="spring-web-4.2.5.RELEASE.jar" />
+ </JarScanner>
+</Context>
+CONFIG
 cat > "$base/conf/server.xml" <<CONFIG
 <Server port="-1"><Service name="Catalina">
  <Connector address="127.0.0.1" port="$port" protocol="HTTP/1.1" connectionTimeout="5000" />
@@ -39,6 +47,9 @@ cp "$base/scm-mobile-auth.jar" "$h2" "$war/lib/"
 jar cf "$war/lib/scm-test-task-entity.jar" -C "$legacy_classes" "$work_log_entity" -C "$legacy_classes" "$date_history_entity"
 for dep in spring-{aop,beans,context,core,expression,jdbc,tx,web,webmvc}-4.2.5.RELEASE.jar commons-logging-1.2.jar aopalliance-1.0.jar json-20180813.jar commons-fileupload-1.3.1.jar commons-io-2.4.jar; do
  cp "$legacy_lib/$dep" "$war/lib/"
+done
+for dep in poi-3.9 poi-ooxml-3.9 poi-ooxml-schemas-3.9 xmlbeans-2.3.0 itextpdf-5.5.13; do
+ cp "$legacy_lib/$dep.jar" "$war/lib/"
 done
 for dep in hibernate-core-5.1.5.Final hibernate-commons-annotations-5.0.1.Final hibernate-jpa-2.1-api-1.0.0.Final \
   geronimo-jta_1.1_spec-1.1.1 antlr-2.7.7 classmate-1.3.0 dom4j-1.6.1 jandex-2.0.3.Final \
@@ -60,10 +71,14 @@ qa="http://127.0.0.1:$port/scm-auth-qa/mobile/v1/auth/"
 dates="http://127.0.0.1:$port/scm-auth-dates-qa/mobile/v1/auth/"
 strict="http://127.0.0.1:$port/scm-auth-strict/mobile/v1/auth/"
 disabled="http://127.0.0.1:$port/scm-auth-disabled/mobile/v1/auth/"
-for ((i=0; i<50; i++)); do
+startup_deadline=$((SECONDS + 120))
+until [[ $(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${qa}session") == 401 ]]; do
  kill -0 "$pid" 2>/dev/null || { tail -35 "$base/tomcat.log" >&2; exit 1; }
- [[ $(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${qa}session") == 401 ]] && break
- if [[ $i == 49 ]]; then tail -35 "$base/tomcat.log" >&2; exit 1; fi
+ if ((SECONDS >= startup_deadline)); then
+  echo 'QA Tomcat did not become ready within 120 seconds.' >&2
+  tail -35 "$base/tomcat.log" >&2
+  exit 1
+ fi
  sleep 0.5
 done
 if [[ ${SCM_AUTH_QA_SERVE:-0} == 1 ]]; then

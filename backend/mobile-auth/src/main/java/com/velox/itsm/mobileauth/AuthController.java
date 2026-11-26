@@ -31,9 +31,10 @@ public class AuthController {
     protected AuthController(AuthService auth, boolean loopbackQa) { this.auth = auth; this.loopbackQa = loopbackQa; }
 
     @RequestMapping(value = {"/sign-in", "/challenge/verify", "/challenge/resend", "/sign-out", "/recovery/start", "/recovery/verify", "/recovery/complete",
-        "/projects/list", "/projects/detail", "/projects/records", "/projects/records/detail", "/projects/tasks", "/projects/favorite",
+        "/profile/login-history",
+        "/projects/list", "/projects/detail", "/projects/records", "/projects/records/page", "/projects/records/detail", "/projects/tasks", "/projects/main-tasks", "/projects/favorite",
         "/projects/records/review-queue", "/projects/records/review",
-        "/projects/kickoff/options", "/projects/kickoff/schedule",
+        "/projects/kickoff/options", "/projects/kickoff/schedule", "/projects/kickoff/register", "/projects/kickoff/export",
         "/projects/create-options", "/projects/create",
         "/projects/publishing/tree", "/projects/publishing/orders", "/projects/publishing/order", "/projects/publishing/tasks",
         "/projects/attachments/list", "/projects/attachments/download",
@@ -41,7 +42,8 @@ public class AuthController {
         "/tasks/dates/list", "/tasks/dates/detail", "/tasks/dates/request", "/tasks/dates/approve",
         "/tasks/dates/request-batch", "/tasks/dates/approve-batch",
         "/tasks/assignments/list", "/tasks/assignments/project-options", "/tasks/assignments/options",
-        "/tasks/assignments/create", "/tasks/assignments/reassign", "/tasks/assignments/reassign-bulk",
+        "/tasks/assignments/create", "/tasks/assignments/main-options", "/tasks/assignments/create-main", "/tasks/assignments/create-daywise-batch",
+        "/tasks/assignments/reassign", "/tasks/assignments/reassign-bulk",
         "/tasks/assignments/contexts", "/tasks/assignments/standalone-options",
         "/tasks/assignments/standalone-create"}, method = RequestMethod.POST)
     public void post(HttpServletRequest request, HttpServletResponse response) throws IOException { respond(request, response, true); }
@@ -75,7 +77,8 @@ public class AuthController {
                 write(response, reply.status, reply.body);
                 return;
             }
-            int limit = "tasks/dates/request-batch".equals(action) ? MAX_BODY * 5 : MAX_BODY;
+            int limit = "tasks/assignments/create-daywise-batch".equals(action) ? 64 * 1024
+                : "tasks/dates/request-batch".equals(action) ? MAX_BODY * 5 : MAX_BODY;
             JSONObject data = withBody ? read(request, limit) : new JSONObject();
             AuthService.Reply reply = auth.dispatch(action, data, bearer, request.getRemoteAddr());
             if (reply.download == null) write(response, reply.status, reply.body);

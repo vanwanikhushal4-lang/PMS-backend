@@ -22,6 +22,8 @@ final class Projects {
 
     static boolean valid(JSONObject input, String action) {
         if ("projects/records/detail".equals(action)) return ProjectRecords.validDetail(input);
+        if ("projects/records/page".equals(action)) return ProjectRecords.validPage(input);
+        if ("projects/main-tasks".equals(action)) return MainTasks.validPage(input);
         boolean taskPage = "projects/tasks".equals(action);
         if ("projects/favorite".equals(action))
             return input.length() == 2 && positiveId(input.opt("id")) && input.opt("favorite") instanceof Boolean;
@@ -82,6 +84,15 @@ final class Projects {
             try (ResultSet rows = query.executeQuery()) {
                 return rows.next() ? new JSONObject().put("kind", "project").put("item", row(rows)) : null;
             }
+        }
+    }
+
+    static boolean lock(Connection db, Accounts.Account account, int id) throws SQLException {
+        try (PreparedStatement query = db.prepareStatement("SELECT a.PROJECT_ID FROM scm_mobile_project_access a JOIN ProjectData p ON p.SR_NO=a.PROJECT_ID"
+                + " WHERE a.LOGIN_ID=? AND a.COMPANY_CODE=? AND a.PROJECT_ID=? FOR UPDATE")) {
+            bindAccount(query, account);
+            query.setInt(3, id);
+            try (ResultSet rows = query.executeQuery()) { return rows.next(); }
         }
     }
 

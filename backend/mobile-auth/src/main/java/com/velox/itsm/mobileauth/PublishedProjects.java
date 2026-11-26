@@ -26,6 +26,11 @@ final class PublishedProjects {
     static final String ORDER_FILTER = " WHERE g.LOGIN_ID=? AND g.COMPANY_CODE=? AND p.vlx_id LIKE 'PO-%'";
     private static final String ORDER_FIELDS =
         "SELECT p.SR_NO,p.vlx_id,p.customername,p.ProductSuitName,p.SecurityToolName,p.purchaseNumber,p.purchaseDate,p.vlx_status";
+    private static final String ORDER_BRANCH = " AND LOWER(TRIM(p.customername))=? AND LOWER(TRIM(p.ProductSuitName))=?"
+        + " AND LOWER(TRIM(p.SecurityToolName))=? AND (g.PROJECT_ID IS NULL OR EXISTS (SELECT 1"
+        + " FROM scm_mobile_project_task l JOIN scm_mobile_task_access ta ON ta.TASK_ID=l.TASK_ID AND ta.COMPANY_CODE=l.COMPANY_CODE"
+        + " JOIN DaywiseTask t ON t.SR_NO=l.TASK_ID WHERE l.PROJECT_ID=g.PROJECT_ID AND l.COMPANY_CODE=g.COMPANY_CODE"
+        + " AND ta.LOGIN_ID=g.LOGIN_ID AND LEFT(TRIM(t.FUNCTION_NAME),CHAR_LENGTH(?))=?))";
     private static final String[][] MILESTONES = {
         {"Server availability", "SERVER_AVAILABILITY", "SERVER_RESPONSIBILITY", "SERVER_STARTDATE", "SERVER_ENDDATE"},
         {"Velox license installation", "INSTALL_VELOX_LICENSE", "RESPONSIBILTIY_VELOX_LICENSE", "VELOX_LICENSE_STARTDATE", "VELOX_LICENSE_ENDDATE"},
@@ -119,12 +124,16 @@ final class PublishedProjects {
             try (ResultSet row = check.executeQuery()) { if (!row.next()) return null; }
         }
         int before = input.optInt("before");
-        String sql = ORDER_FIELDS + ORDER_SCOPE + ORDER_FILTER + " AND TRIM(p.customername)=?"
+        String sql = ORDER_FIELDS + ORDER_SCOPE + ORDER_FILTER + ORDER_BRANCH
             + (before == 0 ? "" : " AND p.SR_NO<?") + " ORDER BY p.SR_NO DESC LIMIT " + (LIMIT + 1);
         try (PreparedStatement query = db.prepareStatement(sql)) {
             bind(query, account);
-            query.setString(3, customer);
-            if (before != 0) query.setInt(4, before);
+            query.setString(3, customer.trim().toLowerCase(Locale.ROOT));
+            query.setString(4, input.getString("suite").trim().toLowerCase(Locale.ROOT));
+            query.setString(5, input.getString("tool").trim().toLowerCase(Locale.ROOT));
+            query.setString(6, input.getString("phase"));
+            query.setString(7, input.getString("phase"));
+            if (before != 0) query.setInt(8, before);
             try (ResultSet rows = query.executeQuery()) {
                 JSONArray orders = new JSONArray();
                 int last = 0;

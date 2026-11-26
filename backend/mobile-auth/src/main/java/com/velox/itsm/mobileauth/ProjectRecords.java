@@ -10,6 +10,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class ProjectRecords {
+    private static final int PAGE_SIZE = 20;
     enum Kind {
         REQUIREMENT("requirement", "requirementDocument", "d.rd_id", "d.RDStatus", "''", new String[][]{
             {"purchaseOrder", "POnumber"}, {"suite", "productSuitName"}, {"tool", "securityTool"},
@@ -62,22 +63,39 @@ final class ProjectRecords {
             && Kind.from(input.opt("scope")) != null;
     }
 
+    static boolean validPage(JSONObject input) {
+        return input.length() == 3 && AssignedTasks.validId(input.opt("id")) && AssignedTasks.validId(input.opt("before"))
+            && Kind.from(input.opt("scope")) != null;
+    }
+
     static JSONObject list(Connection db, Accounts.Account account, int id) throws SQLException {
         if (Projects.detail(db, account, id) == null) return null;
         return new JSONObject().put("kind", "project-records").put("projectId", id)
-            .put("requirements", group(db, account, id, Kind.REQUIREMENT))
-            .put("understanding", group(db, account, id, Kind.UNDERSTANDING))
-            .put("kickoff", group(db, account, id, Kind.KICKOFF));
+            .put("requirements", group(db, account, id, Kind.REQUIREMENT, 0))
+            .put("understanding", group(db, account, id, Kind.UNDERSTANDING, 0))
+            .put("kickoff", group(db, account, id, Kind.KICKOFF, 0));
     }
 
-    private static JSONObject group(Connection db, Accounts.Account account, int id, Kind kind) throws SQLException {
-        String sql = columns(kind) + kind.scopedFrom() + " ORDER BY d.SR_NO DESC LIMIT 21";
+    static JSONObject page(Connection db, Accounts.Account account, JSONObject input) throws SQLException {
+        int id = input.getInt("id");
+        if (Projects.detail(db, account, id) == null) return null;
+        Kind kind = Kind.from(input.get("scope"));
+        return group(db, account, id, kind, input.getInt("before"))
+            .put("kind", "project-record-page").put("projectId", id).put("scope", kind.key);
+    }
+
+    private static JSONObject group(Connection db, Accounts.Account account, int id, Kind kind, int before) throws SQLException {
+        String sql = columns(kind) + kind.scopedFrom() + (before == 0 ? "" : " AND d.SR_NO<?")
+            + " ORDER BY d.SR_NO DESC LIMIT " + (PAGE_SIZE + 1);
         try (PreparedStatement query = db.prepareStatement(sql)) {
             bindScope(query, account, id, kind);
+            if (before != 0) query.setInt(5, before);
             try (ResultSet rows = query.executeQuery()) {
                 JSONArray items = new JSONArray();
-                while (items.length() < 20 && rows.next()) items.put(summary(rows));
-                return new JSONObject().put("items", items).put("hasMore", items.length() == 20 && rows.next());
+                while (items.length() < PAGE_SIZE && rows.next()) items.put(summary(rows));
+                boolean hasMore = items.length() == PAGE_SIZE && rows.next();
+                return new JSONObject().put("items", items).put("hasMore", hasMore)
+                    .put("next", hasMore ? items.getJSONObject(items.length() - 1).getInt("id") : JSONObject.NULL);
             }
         }
     }

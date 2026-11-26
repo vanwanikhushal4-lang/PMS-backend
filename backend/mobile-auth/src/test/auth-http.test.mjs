@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { inflateRawSync } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 
 const clientSource = process.env.SCM_MOBILE_CLIENT_DIR;
@@ -46,6 +47,24 @@ function totp(secret, step) {
   return ((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).toString().padStart(6, '0');
 }
 
+function workbookEntry(bytes, target) {
+  const end = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert.ok(end >= 0, 'Missing workbook directory');
+  for (let offset = bytes.readUInt32LE(end + 16); offset < end;) {
+    assert.equal(bytes.readUInt32LE(offset), 0x02014b50);
+    const nameLength = bytes.readUInt16LE(offset + 28);
+    const name = bytes.toString('utf8', offset + 46, offset + 46 + nameLength);
+    if (name === target) {
+      const local = bytes.readUInt32LE(offset + 42);
+      const start = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28);
+      const content = bytes.subarray(start, start + bytes.readUInt32LE(offset + 20));
+      return (bytes.readUInt16LE(offset + 10) === 8 ? inflateRawSync(content) : content).toString('utf8');
+    }
+    offset += 46 + nameLength + bytes.readUInt16LE(offset + 30) + bytes.readUInt16LE(offset + 32);
+  }
+  assert.fail('Workbook entry missing: ' + target);
+}
+
 await test('the production profile is opt-in and requires TLS; staging rejects malformed requests', async () => {
   assert.equal((await fetch(`${disabled}session`)).status, 404);
   assert.equal((await fetch(`${strict}session`)).status, 403);
@@ -59,6 +78,14 @@ await test('the production profile is opt-in and requires TLS; staging rejects m
 await test('scoped legacy identity, disabled accounts, and session confirmation/logout', async () => {
   const alice = await client.signIn(credentials('alex'));
   assert.equal(alice.kind, 'authenticated');
+  assert.ok(alice.session.identity.capabilities.includes('account.history.self'));
+  const history = await client.loginHistory(alice.grant);
+  assert.equal(history.items.length, 30);
+  assert.equal(history.items[0].source, 'mobile');
+  assert.ok(history.items.slice(1).every(({ source }) => source === 'web'));
+  const olderHistory = await client.loginHistory(alice.grant, undefined, history.next);
+  assert.deepEqual(olderHistory.items.map(({ at }) => at), [1700000000001]);
+  assert.equal(olderHistory.next, null);
   assert.equal(alice.session.identity.role, 'Sales Manager');
   assert.equal(alice.session.identity.companyCode, 'QA-A');
   assert.equal((await client.signIn(credentials('alex', 'QA-B'))).reason, 'invalid-credentials');
@@ -68,9 +95,17 @@ await test('scoped legacy identity, disabled accounts, and session confirmation/
   assert.equal(other.session.identity.role, 'Engineer');
   assert.equal(other.session.identity.companyCode, 'QA-B');
   assert.equal((await client.session(alice.grant)).identity.displayName, 'Alex Rao');
+  assert.deepEqual(await client.loginHistory(alice.grant), history);
+  assert.deepEqual((await client.loginHistory(other.grant)).items.map(({ source }) => source), ['mobile', 'unspecified']);
+  const foreignHistory = await fetch(`${base}profile/login-history`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${alice.grant.sessionToken}` },
+    body: JSON.stringify({ accountId: 2 }),
+  });
+  assert.equal(foreignHistory.status, 400);
   await client.signOut(alice.grant);
   await client.signOut(alice.grant);
   await assert.rejects(() => client.session(alice.grant), { code: 'expired' });
+  await assert.rejects(() => client.loginHistory(alice.grant), { code: 'expired' });
   assert.equal((await client.session(other.grant)).identity.displayName, 'Alex Kim');
 });
 
@@ -132,8 +167,9 @@ await test('profile, projects, tasks and work logs enforce the verified account 
   const a = await client.signIn(credentials('alex'));
   const b = await client.signIn(credentials('alex', 'QA-B', 'Second-company-fixture-only'));
   const noAccess = await client.signIn(credentials('directory', 'QA-A', 'Synthetic-AD-only-22'));
-  assert.deepEqual(a.session.identity.capabilities, ['projects.read', 'projects.publish', 'tasks.assigned-by-me', 'tasks.assigned-to-me']);
-  assert.deepEqual(noAccess.session.identity.capabilities, []);
+  assert.deepEqual(a.session.identity.capabilities, ['projects.read', 'projects.publish', 'tasks.assigned-by-me', 'tasks.assigned-to-me',
+    'tasks.dates.request-revision', 'account.history.self', 'tasks.main.read']);
+  assert.deepEqual(noAccess.session.identity.capabilities, ['account.history.self']);
   assert.deepEqual(await client.profile(a.grant), {
     email: 'alex@fixture.invalid', phone: '+12025550101', location: 'Pune', site: 'West office',
     department: 'Commercial operations', subdepartment: 'Delivery',
@@ -152,7 +188,16 @@ await test('profile, projects, tasks and work logs enforce the verified account 
   assert.deepEqual(records.requirements.items.map(({ reference }) => reference), ['RD-61']);
   assert.equal(records.understanding.items[0].status, 'UD Approved By MD');
   assert.equal(records.kickoff.items[0].format, 'Video conference');
-  assert.deepEqual((await client.projectRecords(a.grant, 41)).kickoff, { items: [], hasMore: false });
+  const longRegister = await client.projectRecords(a.grant, 41);
+  assert.deepEqual(longRegister.kickoff, { items: [], hasMore: false, next: null });
+  assert.equal(longRegister.requirements.items.length, 20);
+  assert.equal(longRegister.requirements.items[0].id, 1222);
+  assert.equal(longRegister.requirements.next, 1203);
+  const older = await client.projectRecordPage(a.grant, 41, 'requirement', longRegister.requirements.next);
+  assert.deepEqual(older.items.map(({ id }) => id), [1202, 1201]);
+  assert.equal(older.next, null);
+  assert.deepEqual((await client.projectRecordPage(a.grant, 41, 'understanding', 1203)).items, []);
+  await assert.rejects(() => client.projectRecordPage(b.grant, 41, 'requirement', 1203), { code: 'not-found' });
   assert.deepEqual((await client.projectRecords(b.grant, 51)).requirements.items.map(({ reference }) => reference), ['RD-63']);
   await assert.rejects(() => client.projectRecords(a.grant, 51), { code: 'not-found' });
   await assert.rejects(() => client.project(a.grant, 51), { code: 'not-found' });
@@ -175,6 +220,9 @@ await test('profile, projects, tasks and work logs enforce the verified account 
   assert.deepEqual((await client.projectTasks(a.grant, 44, { query: '%' })).items, []);
   assert.deepEqual(await client.projectTasks(a.grant, 41, {}), { items: [], next: null });
   assert.deepEqual((await client.projectTasks(b.grant, 51, {})).items.map(({ id }) => id), [204]);
+  assert.deepEqual((await client.projectMainTasks(b.grant, 51)).items.map(({ id }) => id), [3034]);
+  await assert.rejects(() => client.projectMainTasks(a.grant, 51), { code: 'not-found' });
+  await assert.rejects(() => client.projectMainTasks(noAccess.grant, 44), { code: 'forbidden' });
   await assert.rejects(() => client.projectTasks(a.grant, 51, {}), { code: 'not-found' });
   await assert.rejects(() => client.projectTasks(a.grant, 52, {}), { code: 'not-found' });
   await assert.rejects(() => client.projectTasks(noAccess.grant, 44, {}), { code: 'forbidden' });
@@ -194,17 +242,23 @@ await test('profile, projects, tasks and work logs enforce the verified account 
   assert.deepEqual((await client.assignedTasks(b.grant)).items.map(({ id }) => id), [204]);
   assert.equal((await client.assignedTasks(a.grant)).items[1].developer, 'Noor Paul');
   assert.deepEqual((await client.myTasks(a.grant)).items.map(({ id }) => id), [206]);
-  const { date, completed, loggedToday, ...history } = await client.workLog(a.grant, 206);
+  const history = await client.workLog(a.grant, 206);
+  const { date, completed, loggedToday } = history;
   assert.match(date, /^\d{2}\.\d{2}\.\d{4}$/);
   assert.equal(completed, false);
   assert.equal(loggedToday, date === '16.11.2026');
-  assert.deepEqual(history, {
-    taskId: 206, hasMore: false, items: [
-      { id: 301, date: '16.11.2026', note: 'Verified pilot accounts and recorded rollout exceptions.', status: 'In-Progress', author: 'Alex Rao' },
-    ],
-  });
+  assert.deepEqual(history.items[0], { id: 301, date: '16.11.2026', note: 'Verified pilot accounts and recorded rollout exceptions.',
+    status: 'In-Progress', author: 'Alex Rao' });
+  assert.deepEqual(history.items.map(({ id }) => id), [301, ...Array.from({ length: 19 }, (_, index) => 262 - index)]);
+  assert.equal(history.hasMore, true);
+  assert.equal(history.next, 244);
+  const olderLogs = await client.workLog(a.grant, 206, undefined, history.next);
+  assert.deepEqual(olderLogs.items.map(({ id }) => id), [243, 242, 241]);
+  assert.equal(olderLogs.next, null);
+  assert.equal(olderLogs.loggedToday, loggedToday);
+  assert.equal(olderLogs.completed, completed);
   await assert.rejects(() => client.workLog(a.grant, 207), { code: 'not-found' });
-  await assert.rejects(() => client.workLog(b.grant, 206), { code: 'not-found' });
+  await assert.rejects(() => client.workLog(b.grant, 206, undefined, 244), { code: 'not-found' });
   await assert.rejects(() => client.assignedTasks(noAccess.grant), { code: 'forbidden' });
   assert.equal((await fetch(`${base}tasks/assigned-by-me`, request({ fullname: 'Alex Kim' }))).status, 400);
   const many = await client.signIn(credentials('phone'));
@@ -293,9 +347,20 @@ await test('profile, projects, tasks and work logs enforce the verified account 
   assert.deepEqual((await client.dateQueue(many.grant, 'review')).items, []);
 
   assert.deepEqual((await client.dateQueue(a.grant, 'team')).items.map(({ id }) => id), [212]);
-  assert.equal((await client.taskDates(a.grant, 212)).requestMode, 'schedule');
+  const editableDates = await client.taskDates(a.grant, 212);
+  assert.equal(editableDates.requestMode, 'schedule');
+  assert.deepEqual(editableDates.history.map(({ id }) => id), Array.from({ length: 20 }, (_, index) => 722 - index));
+  assert.equal(editableDates.historyNext, 703);
+  const olderDates = await client.taskDates(a.grant, 212, undefined, editableDates.historyNext);
+  assert.deepEqual(olderDates.history.map(({ id }) => id), [702, 701]);
+  assert.equal(olderDates.historyNext, null);
+  assert.equal(olderDates.scheduleRevision, editableDates.scheduleRevision);
+  await assert.rejects(() => client.taskDates(b.grant, 212, undefined, 703), { code: 'not-found' });
   await assert.rejects(() => client.requestTaskDates(a.grant, 212, { start: '04.12.2026', due: '09.12.2026', reason: '' }), { code: 'date-range' });
-  await client.requestTaskDates(a.grant, 212, { start: '04.12.2026', due: '09.12.2026', reason: 'Site access shifted' });
+  const dateDraft = { start: '04.12.2026', due: '09.12.2026', reason: 'Site access shifted' };
+  await assert.rejects(() => client.requestTaskDates(a.grant, 212, { ...dateDraft, revision: 'a'.repeat(43) }), { code: 'date-change-conflict' });
+  assert.equal((await client.taskDates(a.grant, 212)).revision, null);
+  await client.requestTaskDates(a.grant, 212, { ...dateDraft, revision: editableDates.scheduleRevision });
   assert.deepEqual((await client.dateQueue(a.grant, 'review')).items, []);
   const schedule = await client.taskDates(many.grant, 212);
   assert.equal(schedule.requestedStart, '04.12.2026');
@@ -319,6 +384,37 @@ await test('profile, projects, tasks and work logs enforce the verified account 
   assert.deepEqual((await client.assignees(many.grant, 100, true, 'noor')).items.map(({ name }) => name), ['Noor Paul']);
   await assert.rejects(() => client.assignees(a.grant, 44, true), { code: 'forbidden' });
   await assert.rejects(() => client.assignees(many.grant, 44, true), { code: 'not-found' });
+  assert.ok(many.session.identity.capabilities.includes('tasks.main.create'));
+  const classification = { function: 'Access rollout', responsibility: 'Delivery planning' };
+  const mainCandidates = await client.mainTaskAssignees(many.grant, 100, classification, 'noor');
+  assert.deepEqual(mainCandidates.items.map(({ name, manager, lead }) => [name, manager, lead]), [['Noor Paul', 'Gia Gupta', 'Dev Singh']]);
+  assert.deepEqual((await client.mainTaskAssignees(many.grant, 100, classification)).items.map(({ name }) => name), ['Gia Gupta', 'Noor Paul']);
+  await assert.rejects(() => client.mainTaskAssignees(a.grant, 44, classification), { code: 'forbidden' });
+  await assert.rejects(() => client.mainTaskAssignees(many.grant, 44, classification), { code: 'not-found' });
+  await assert.rejects(() => client.mainTaskAssignees(many.grant, 100, { ...classification, function: 'Old phase' }), { code: 'task-assignment-conflict' });
+  const mainBefore = await client.projectMainTasks(many.grant, 100);
+  assert.equal(mainBefore.items.length, 30);
+  assert.equal(mainBefore.items[0].id, 3031);
+  assert.equal(mainBefore.next, 3002);
+  assert.deepEqual((await client.projectMainTasks(many.grant, 100, mainBefore.next)).items.map(({ id }) => id), [3001]);
+  const daywiseBeforeMain = await client.projectTasks(many.grant, 100, {});
+  const mainDraft = { ...classification, module: 'Pilot & handoff', description: 'Check <access>', remark: 'Keep both records',
+    start: '2026-11-27', due: '30.11.2026', candidate: mainCandidates.items[0].key, requestKey: 'qa-main-task-retry-fixture' };
+  await assert.rejects(() => client.createMainTask(many.grant, 100, { ...mainDraft, candidate: 'z'.repeat(43) }), { code: 'candidate-unavailable' });
+  await assert.rejects(() => client.createMainTask(many.grant, 100, { ...mainDraft, candidate: roster.items[0].key }), { code: 'candidate-unavailable' });
+  await assert.rejects(() => client.createMainTask(many.grant, 100, { ...mainDraft, due: '26.11.2026' }), { code: 'invalid-task-draft' });
+  await assert.rejects(() => client.createMainTask(many.grant, 100, { ...mainDraft, requestKey: 'qa-main-task-receipt-rollback' }), { code: 'unavailable' });
+  assert.deepEqual(await client.projectMainTasks(many.grant, 100), mainBefore);
+  const [mainId, mainRetry] = await Promise.all([client.createMainTask(many.grant, 100, mainDraft), client.createMainTask(many.grant, 100, mainDraft)]);
+  assert.ok(mainId > 3034);
+  assert.equal(mainRetry, mainId);
+  assert.equal(await client.createMainTask(many.grant, 100, { ...mainDraft, start: '27.11.2026' }), mainId);
+  await assert.rejects(() => client.createMainTask(many.grant, 100, { ...mainDraft, remark: 'Different' }), { code: 'task-assignment-conflict' });
+  assert.deepEqual((await client.projectMainTasks(many.grant, 100)).items[0], { id: mainId, taskId: mainId, title: 'Pilot & handoff',
+    status: 'Pending', actor: 'Noor Paul', date: '30.11.2026', detail: 'Check <access>\n\nKeep both records', archiveRevision: null });
+  const secondMainId = await client.createMainTask(many.grant, 100, { ...mainDraft, requestKey: mainDraft.requestKey.toUpperCase() });
+  assert.equal(secondMainId, mainId + 1);
+  assert.deepEqual(await client.projectTasks(many.grant, 100, {}), daywiseBeforeMain);
   const draft = {
     module: 'Pilot clean-up & handoff', description: 'Complete the follow-up checks for the VPN pilot.',
     start: '2026-11-27', due: '30.11.2026', priority: 'High', weight: '20',
@@ -509,7 +605,7 @@ await test('an authorized creator can save a first project and use the new works
   const viewer = await client.signIn(credentials('alex'));
   const otherCompany = await client.signIn(credentials('alex', 'QA-B', 'Second-company-fixture-only'));
   for (const account of [creator, viewer, otherCompany]) assert.equal(account.kind, 'authenticated');
-  for (const capability of ['projects.read', 'projects.create', 'tasks.create']) {
+  for (const capability of ['projects.read', 'projects.create', 'tasks.create', 'tasks.create-batch', 'tasks.main.read', 'tasks.main.create']) {
     assert.ok(creator.session.identity.capabilities.includes(capability));
   }
   assert.deepEqual((await client.projects(creator.grant, {})).items, []);
@@ -558,6 +654,41 @@ await test('an authorized creator can save a first project and use the new works
   });
   assert.deepEqual((await client.projectTasks(creator.grant, created.id, {})).items.map(({ id, developer }) => [id, developer]),
     [[assigned, 'Anika Mehta']]);
+  const batchKey = 'qa-daywise-create-fixture';
+  const firstBatchItem = { module: 'Inspect power units', description: 'Check backup hardware', start: '27.11.2026', due: '30.11.2026',
+    priority: 'Normal', weight: '12.5', candidate: roster.items.find(({ name }) => name === 'Anika Mehta').key };
+  const secondBatchItem = { ...firstBatchItem, module: 'Inspect network leads', weight: '14.75' };
+  const batch = [firstBatchItem, secondBatchItem];
+  await assert.rejects(() => client.createDaywiseBatch(viewer.grant, created.id, batch, batchKey), { code: 'forbidden' });
+  await assert.rejects(() => client.createDaywiseBatch(creator.grant, 51, batch, batchKey), { code: 'not-found' });
+  await assert.rejects(() => client.createDaywiseBatch(creator.grant, created.id, [firstBatchItem], batchKey), { code: 'invalid-task-draft' });
+  await assert.rejects(() => client.createDaywiseBatch(creator.grant, created.id, [firstBatchItem, { ...secondBatchItem, candidate: 'z'.repeat(43) }], batchKey),
+    { code: 'candidate-unavailable' });
+  const postBatch = (body) => fetch(new URL('tasks/assignments/create-daywise-batch', datesBase), {
+    method: 'POST', headers: { Authorization: `Bearer ${creator.grant.sessionToken}`, 'Content-Type': 'application/json' }, body,
+  });
+  const invalidRow = await postBatch(JSON.stringify({ id: created.id, requestKey: batchKey, items: [firstBatchItem, { ...secondBatchItem, module: '' }] }));
+  assert.equal(invalidRow.status, 400);
+  assert.deepEqual(await invalidRow.json(), { kind: 'rejected', reason: 'invalid-task-draft', itemIndex: 1 });
+  await assert.rejects(() => client.createDaywiseBatch(creator.grant, created.id, [firstBatchItem, { ...secondBatchItem, weight: '90' }], batchKey),
+    { code: 'task-weight-limit' });
+  await assert.rejects(() => client.createDaywiseBatch(creator.grant, created.id, batch, 'qa-daywise-receipt-rollback'), { code: 'unavailable' });
+  assert.deepEqual((await client.projectTasks(creator.grant, created.id, {})).items.map(({ id }) => id), [assigned]);
+  const [batchIds, batchRetry] = await Promise.all([client.createDaywiseBatch(creator.grant, created.id, batch, batchKey),
+    client.createDaywiseBatch(creator.grant, created.id, batch, batchKey)]);
+  assert.deepEqual(batchRetry, batchIds);
+  assert.equal(batchIds[0], assigned + 1);
+  assert.equal(batchIds[1], assigned + 2);
+  await assert.rejects(() => client.createDaywiseBatch(creator.grant, created.id, [...batch].reverse(), batchKey), { code: 'task-assignment-conflict' });
+  assert.deepEqual((await client.projectTasks(creator.grant, created.id, {})).items.map(({ id, module, weight }) => [id, module, Number(weight)]),
+    [[batchIds[1], secondBatchItem.module, 14.75], [batchIds[0], firstBatchItem.module, 12.5], [assigned, 'Inspect received devices', 10]]);
+  const full = Array.from({ length: 20 }, () => ({ ...firstBatchItem, module: '工'.repeat(120), description: '序'.repeat(255), weight: '0' }));
+  const encoded = JSON.stringify({ id: created.id, requestKey: 'qa-daywise-large-characters', items: full })
+    .replace(/[^\x00-\x7f]/g, (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
+  assert.ok(Buffer.byteLength(encoded) > 40_960);
+  const large = await postBatch(encoded);
+  assert.equal(large.status, 200);
+  assert.equal((await large.json()).taskIds.length, 20);
   await client.setProjectFavorite(creator.grant, created.id, true);
   assert.equal((await client.projects(creator.grant, { saved: true })).items[0].id, created.id);
 
@@ -592,8 +723,16 @@ await test('Publish Project browses scoped progress and opens the exact purchase
 
   const customer = { ...tool, customer: 'Riverside Works' };
   const orders = await client.publishOrders(publisher.grant, customer);
-  assert.deepEqual(orders.items.map(({ id, reference }) => [id, reference]), [[904, 'PO-913'], [901, 'PO-910']]);
-  assert.deepEqual((await client.publishOrders(publisher.grant, customer, 904)).items.map(({ id }) => id), [901]);
+  assert.deepEqual(orders.items.map(({ id, reference }) => [id, reference]), [[901, 'PO-910']]);
+  assert.equal(orders.next, null);
+  const rawOrders = await fetch(new URL('projects/publishing/orders', datesBase), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + publisher.grant.sessionToken },
+    body: JSON.stringify(customer),
+  });
+  assert.equal(rawOrders.status, 200);
+  assert.deepEqual((await rawOrders.json()).items.map(({ id }) => id), [901]);
+  assert.deepEqual((await client.publishOrders(publisher.grant, customer, 901)).items, []);
+  assert.deepEqual((await client.publishOrders(publisher.grant, { ...customer, phase: 'Development planning' })).items, []);
   assert.deepEqual((await client.publishOrders(publisher.grant, { ...tool, customer: 'Unordered Lab' })).items, []);
   await assert.rejects(() => client.publishOrders(publisher.grant, { ...tool, customer: 'Over Limit' }), { code: 'not-found' });
   await assert.rejects(() => client.publishOrders(publisher.grant, { ...customer, tool: 'Device Security' }), { code: 'not-found' });
@@ -615,7 +754,7 @@ await test('Publish Project browses scoped progress and opens the exact purchase
   assert.equal(manual.formC, null);
   assert.equal(manual.item.projectId, null);
   assert.deepEqual((await client.publishOrderTasks(publisher.grant, 901)).items.map(({ id, assignedAt }) => [id, assignedAt]),
-    [[187, '15.11.2026'], [182, '18.11.2026'], [181, '17.11.2026']]);
+    [[182, '18.11.2026'], [181, '17.11.2026']]);
   assert.deepEqual((await client.publishOrderTasks(publisher.grant, 904)).items, []);
 
   const orderTarget = { scope: 'purchase-order', id: 901 };
@@ -780,7 +919,7 @@ await test('Sales Initiators see requirements they submitted in granted projects
   const client = createAuthClient(resolveAuthConfig(datesBase, true));
   const sales = await client.signIn(credentials('requirements-sales'));
   const director = await client.signIn(credentials('document-director'));
-  assert.deepEqual(sales.session.identity.capabilities, ['projects.read', 'projects.requirements-submitted']);
+  assert.deepEqual(sales.session.identity.capabilities, ['projects.read', 'projects.requirements-submitted', 'account.history.self', 'tasks.main.read']);
   const own = await client.documentReviewQueue(sales.grant, 'requirement', undefined, undefined, 'submitted');
   assert.deepEqual(own.items.map(({ id, projectId }) => [id, projectId]), [[69, 47], [67, 47], [61, 44]]);
   assert.deepEqual((await client.documentReviewQueue(sales.grant, 'requirement', 67, undefined, 'submitted'))
@@ -807,6 +946,39 @@ await test('kickoff options and multipart scheduling use the scoped order and pe
   const sales = await api.signIn(credentials('requirements-sales'));
   const foreign = await api.signIn(credentials('document-other-company', 'QA-B'));
   assert.ok(director.session.identity.capabilities.includes('projects.kickoff-schedule'));
+  assert.ok(director.session.identity.capabilities.includes('projects.kickoff-register'));
+  assert.ok(director.session.identity.capabilities.includes('projects.kickoff-export'));
+  const register = await api.kickoffMeetings(director.grant, 'PO-REGISTER');
+  assert.equal(register.items.length, 30);
+  assert.equal(register.items[0].id, 2231);
+  assert.equal(register.next, 2202);
+  assert.deepEqual((await api.kickoffMeetings(director.grant, 'PO-REGISTER', register.next)).items.map(({ id }) => id), [2201]);
+  assert.deepEqual((await api.kickoffMeetings(director.grant, '%')).items.map(({ id }) => id), [81]);
+  assert.deepEqual((await api.kickoffMeetings(foreign.grant, 'PO-REGISTER')).items, []);
+  await assert.rejects(() => api.kickoffMeetings(sales.grant), { code: 'forbidden' });
+  const kickoffExport = (grant, body) => fetch(new URL('projects/kickoff/export', datesBase), {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(grant ? { Authorization: 'Bearer ' + grant.sessionToken } : {}) },
+    body: JSON.stringify(body),
+  });
+  assert.equal((await kickoffExport(undefined, { format: 'xlsx' })).status, 401);
+  assert.equal((await kickoffExport(sales.grant, { format: 'xlsx' })).status, 403);
+  assert.equal((await kickoffExport(director.grant, { format: 'xlsx', before: 2231 })).status, 400);
+  const xlsx = await kickoffExport(director.grant, { format: 'xlsx', query: 'PO-REGISTER' });
+  assert.equal(xlsx.status, 200, await xlsx.clone().text());
+  assert.equal(xlsx.headers.get('content-type')?.split(';', 1)[0], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  assert.match(xlsx.headers.get('content-disposition'), /filename\*=UTF-8''scheduled-kickoffs\.xlsx$/);
+  const bytes = Buffer.from(await xlsx.arrayBuffer());
+  assert.equal(bytes.length, Number(xlsx.headers.get('content-length')));
+  const sheet = workbookEntry(bytes, 'xl/worksheets/sheet1.xml');
+  const strings = workbookEntry(bytes, 'xl/sharedStrings.xml');
+  assert.equal((sheet.match(/<row\b/g) ?? []).length, 32);
+  assert.match(strings, /M-2231/);
+  assert.match(strings, /M-2201/);
+  assert.doesNotMatch(strings, /M-223[234]|PO-910|M-81/);
+  const exportPdf = await kickoffExport(director.grant, { format: 'pdf', query: 'M-81' });
+  assert.equal(exportPdf.status, 200);
+  assert.equal(exportPdf.headers.get('content-type')?.split(';', 1)[0], 'application/pdf');
+  assert.equal(Buffer.from(await exportPdf.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
   const target = { id: 44, recordId: 71 };
   const options = await api.kickoffOptions(director.grant, target);
   assert.equal(options.purchaseOrder, 'PO-910');
@@ -873,6 +1045,7 @@ await test('kickoff options and multipart scheduling use the scoped order and pe
   assert.equal(meeting.fields.productManager, 'Samira Rao');
   assert.equal(meeting.fields.meetingLink, draft.connection);
   assert.deepEqual((await api.projectRecords(director.grant, 44)).kickoff.items.map(({ id }) => id), [meetingId, 81]);
+  assert.deepEqual((await api.kickoffMeetings(director.grant, 'po-910')).items.map(({ id }) => id), [meetingId, 81]);
   assert.deepEqual(await api.projectAttachments(director.grant, meetingTarget), [
     { kind: 'kickoff-agenda', name: 'Sprint – agenda.pdf', mimeType: 'application/pdf' },
     { kind: 'kickoff-plan', name: 'Pilot plan.txt', mimeType: 'text/plain' },

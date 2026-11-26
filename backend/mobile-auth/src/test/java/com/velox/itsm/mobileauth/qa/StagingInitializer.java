@@ -90,15 +90,25 @@ public class StagingInitializer extends AbstractAnnotationConfigDispatcherServle
                     incident.executeBatch();
                     history.executeBatch();
                 }
-                for (String resource : new String[]{"/var/schema.sql", "/var/schema-projects.sql", "/var/schema-tasks.sql", "/var/schema-project-workspace.sql",
-                        "/var/schema-task-assignment.sql", "/var/schema-project-creation.sql", "/var/schema-project-publishing.sql", "/var/schema-project-kickoff.sql"}) {
+                for (String resource : new String[]{"/var/schema.sql", "/var/schema-account-history.sql", "/var/schema-projects.sql", "/var/schema-tasks.sql", "/var/schema-project-workspace.sql",
+                        "/var/schema-task-assignment.sql", "/var/schema-task-assignment-batch.sql", "/var/schema-project-creation.sql",
+                        "/var/schema-project-publishing.sql", "/var/schema-project-kickoff.sql", "/var/schema-main-tasks.sql"}) {
                     try (InputStream stream = QA.class.getResourceAsStream(resource); Scanner schema = new Scanner(stream, "UTF-8").useDelimiter("\\A")) {
                         for (String statement : schema.next().split(";")) if (!statement.trim().isEmpty()) sql.execute(statement);
                     }
                 }
+                sql.execute("ALTER TABLE scm_mobile_task_batch_submission ADD CHECK (REQUEST_KEY<>CAST('qa-daywise-receipt-rollback' AS VARBINARY))");
+                sql.execute("CREATE TRIGGER scm_qa_check_batch_receipt BEFORE INSERT ON scm_mobile_task_batch_submission FOR EACH ROW"
+                    + " CALL 'com.velox.itsm.mobileauth.qa.BatchReceiptCheck'");
                 String hash = secrets.passwordHash(PASSWORD);
                 seed(connection, 1, "alex", "Alex Rao", "Sales Manager", "Non-AD", "alex@fixture.invalid", "+12025550101", "QA Service Operations", "QA-A", "off", hash, null, true);
                 seed(connection, 2, "alex", "Alex Kim", "Engineer", "Non-AD", "alex-b@fixture.invalid", "+12025550102", "QA Second Company", "QA-B", "off", secrets.passwordHash("Second-company-fixture-only"), null, true);
+                for (int event = 1; event <= 30; event++) {
+                    sql.execute("INSERT INTO scm_mobile_login_event (LOGIN_ID,COMPANY_CODE,SIGNED_IN_AT,EVENT_SOURCE)"
+                        + " VALUES (1,'QA-A'," + (1_700_000_000_000L + event) + ",'web')");
+                }
+                sql.execute("INSERT INTO scm_mobile_login_event (LOGIN_ID,COMPANY_CODE,SIGNED_IN_AT,EVENT_SOURCE)"
+                    + " VALUES (2,'QA-B',1700000000031,'unspecified')");
                 seed(connection, 3, "sms", "Nina Shah", "Ticket Co-ordinator", "Non-AD", "nina@fixture.invalid", "+12025550103", "QA Service Operations", "QA-A", "sms", hash, null, true);
                 seed(connection, 4, "enroll", "Dev Singh", "Developer", "Non-AD", "dev@fixture.invalid", "+12025550104", "QA Service Operations", "QA-A", "totp", hash, null, true);
                 seed(connection, 5, "totp", "Noor Paul", "Developer", "Non-AD", "noor@fixture.invalid", "+12025550105", "QA Service Operations", "QA-A", "totp", hash, secrets.encryptTotp(5, TOTP), true);
@@ -125,6 +135,16 @@ public class StagingInitializer extends AbstractAnnotationConfigDispatcherServle
                 sql.execute("UPDATE LOGINMASTER SET LOCATION='Pune', BRANCH='West office', DEPARTMENT='Commercial operations', SUB_DEPARTMENT='Delivery' WHERE LOGINID=1");
                 sql.execute("UPDATE LOGINMASTER SET LOCATION='Chennai', BRANCH='South office', DEPARTMENT='Engineering' WHERE LOGINID=2");
                 sql.execute("CREATE TABLE ProjectData (SR_NO INT PRIMARY KEY, PROJECTNAME VARCHAR(500), CUSTOMERNAME VARCHAR(500), FUNCTION_NAME VARCHAR(500), RESPONSIBILITY VARCHAR(500), PRODUCTSUIT VARCHAR(500), PRODUCTTOOL VARCHAR(500), Task_ID VARCHAR(500))");
+                sql.execute("CREATE TABLE MainTaskDetails (SR_NO INT NOT NULL AUTO_INCREMENT PRIMARY KEY, T_NO VARCHAR(120), FUNCTION_NAME VARCHAR(500), MODULE_NAME VARCHAR(255),"
+                    + " RESPONSIBILITY VARCHAR(500), MANAGER_NAME VARCHAR(128), TEAM_LEADER VARCHAR(128), DEVELOPER_NAME VARCHAR(128),"
+                    + " START_DATE VARCHAR(10), END_DATE VARCHAR(10), REMARK VARCHAR(255), DESCRIPTION VARCHAR(255), STATUS VARCHAR(120))");
+                sql.execute("INSERT INTO MainTaskDetails (SR_NO,FUNCTION_NAME,MODULE_NAME,RESPONSIBILITY,MANAGER_NAME,TEAM_LEADER,DEVELOPER_NAME,START_DATE,END_DATE,REMARK,DESCRIPTION,STATUS)"
+                    + " SELECT X,'Access rollout','Legacy preparation','Delivery planning','Gia Gupta','Dev Singh','Noor Paul','20.11.2026','23.11.2026',"
+                    + " 'Imported from SCM','Check the pilot &amp; handoff','Pending' FROM SYSTEM_RANGE(3001,3034)");
+                sql.execute("INSERT INTO scm_mobile_project_main_task SELECT X,100,'QA-A' FROM SYSTEM_RANGE(3001,3031)");
+                sql.execute("INSERT INTO scm_mobile_project_main_task VALUES (3032,100,'QA-B'), (3034,51,'QA-B')");
+                sql.execute("INSERT INTO scm_mobile_main_task_roster VALUES (100,'QA-A',5,4,8),(100,'QA-A',8,0,8),(100,'QA-B',4,4,8)");
+                sql.execute("ALTER TABLE scm_mobile_main_task_submission ADD CHECK (REQUEST_KEY<>CAST('qa-main-task-receipt-rollback' AS VARBINARY))");
                 sql.execute("INSERT INTO ProjectData VALUES"
                     + " (41,'Purchase Approval Rollout','Riverside Works','Workflow configuration','Implementation planning','SCM Operations','Purchasing','PM-1041'),"
                     + " (43,'Workplace Wi-Fi Upgrade','Orchard Logistics','Site readiness','Survey and handover','Service Operations','Network Inventory','PM-1043'),"
@@ -153,6 +173,10 @@ public class StagingInitializer extends AbstractAnnotationConfigDispatcherServle
                 sql.execute("INSERT INTO ProjectKickOfMeeting VALUES (81,'Meeting Scheduled','19-11-2026 10:00','Video conference')");
                 seedRecordDetails(sql);
                 sql.execute("INSERT INTO scm_mobile_project_record VALUES (44,'QA-A','requirement',61), (44,'QA-A','understanding',71), (44,'QA-A','kickoff',81), (44,'QA-B','requirement',62), (51,'QA-B','requirement',63)");
+                for (int i = 1201; i <= 1223; i++) {
+                    sql.execute("INSERT INTO requirementDocument (SR_NO,rd_id,RDStatus,Date) VALUES (" + i + ",'RD-" + i + "','RD Approved','12-11-2026')");
+                    sql.execute("INSERT INTO scm_mobile_project_record VALUES (41,'" + (i == 1223 ? "QA-B" : "QA-A") + "','requirement'," + i + ")");
+                }
                 seedDocumentReview(sql);
                 sql.execute("CREATE TABLE DaywiseTask (SR_NO INT PRIMARY KEY, STATUS VARCHAR(120), CUSTOMERNAME VARCHAR(120), PRODUCTSUIT VARCHAR(120), PRODUCTTOOL VARCHAR(120), DESCRIPTION VARCHAR(2000), MODULE_NAME VARCHAR(120), TEAM_LEADER VARCHAR(120), DEVELOPER_NAME VARCHAR(120), START_DATE VARCHAR(120), END_DATE VARCHAR(120), ASSIGNBY VARCHAR(128))");
                 sql.execute("INSERT INTO DaywiseTask VALUES"
@@ -199,6 +223,8 @@ public class StagingInitializer extends AbstractAnnotationConfigDispatcherServle
                 sql.execute("INSERT INTO scm_mobile_task_access VALUES (1,'QA-A',206), (1,'QA-A',207), (1,'QA-A',208), (1,'QA-A',209),"
                     + " (8,'QA-A',210), (8,'QA-A',211), (1,'QA-A',211), (1,'QA-A',212), (8,'QA-A',206), (8,'QA-A',212)");
                 sql.execute("CREATE TABLE ReviseDateHistory (SR_NO INT PRIMARY KEY, TASK_ID VARCHAR(120), START_DATE VARCHAR(120), REVISE_START_DATE VARCHAR(120), END_DATE VARCHAR(120), REVISE_END_DATE VARCHAR(120), APPROVED_DATE VARCHAR(120), APPROVED_BY VARCHAR(128), REVISE_REASON VARCHAR(255), CHECK (TASK_ID NOT IN ('196','211')))");
+                sql.execute("INSERT INTO ReviseDateHistory SELECT X, '212', '14.10.2026', '14.10.2026', "
+                    + "'18.10.2026', '19.10.2026', '2026-10-16', 'Gia Gupta', 'Legacy approval' FROM SYSTEM_RANGE(701, 722)");
                 sql.execute("INSERT INTO scm_mobile_project_task VALUES"
                     + " (44,'QA-A',201), (44,'QA-A',202), (44,'QA-A',203), (44,'QA-A',205),"
                     + " (44,'QA-A',206), (44,'QA-B',207), (51,'QA-B',204), (52,'QA-A',201), (100,'QA-A',210)");
@@ -210,6 +236,8 @@ public class StagingInitializer extends AbstractAnnotationConfigDispatcherServle
                     + " (301,'206','16.11.2026','Verified pilot accounts and recorded rollout exceptions.','In-Progress','Alex Rao','General'),"
                     + " (302,'206','16.11.2026','Other workflow using the same task reference.','In-Progress','Maya Sen','RFP'),"
                     + " (303,'204','16.11.2026','Other company work log.','In-Progress','Alex Kim','General')");
+                sql.execute("INSERT INTO Update_Todays_Progress (SR_NO,TASK_ID,DATE,TODAYS_PROGRESS,STATUS,FULL_NAME,TASK_TYPE)"
+                    + " SELECT 240+X,'206',CONCAT(LPAD(X,2,'0'),'.10.2026'),'Legacy daily note','In-Progress','Alex Rao','General' FROM SYSTEM_RANGE(1,22)");
                 try (InputStream stream = QA.class.getResourceAsStream("/var/schema-task-progress.sql");
                      Scanner schema = new Scanner(stream, "UTF-8").useDelimiter("\\A")) {
                     for (String statement : schema.next().split(";")) if (!statement.trim().isEmpty()) sql.execute(statement);
@@ -243,6 +271,7 @@ public class StagingInitializer extends AbstractAnnotationConfigDispatcherServle
                 sql.execute("ALTER TABLE PurchaseOrder ADD MassPOFile VARCHAR(255)");
                 sql.execute("ALTER TABLE PurchaseOrder ADD KOM_Status VARCHAR(120)");
                 sql.execute("INSERT INTO scm_mobile_purchase_order_access VALUES (19,'QA-A',901,44)");
+                seedKickoffRegister(sql);
                 sql.execute("ALTER TABLE PurchaseOrder ADD productFeaturedFileList VARCHAR(255)");
                 sql.execute("ALTER TABLE PurchaseOrder ADD pouploadfile VARCHAR(255)");
                 sql.execute("UPDATE PurchaseOrder SET MassPOFile='Riverside masked.pdf', productFeaturedFileList='Riverside – features.txt',"
@@ -411,6 +440,10 @@ public class StagingInitializer extends AbstractAnnotationConfigDispatcherServle
             + " (906,'PO-914','Riverside Works','Service Operations','VPN Access','RIV-900','20.11.2026','Purchase Order Approved',NULL,NULL,NULL)");
         sql.execute("INSERT INTO scm_mobile_project_access VALUES (13,'QA-A',44)");
         sql.execute("INSERT INTO scm_mobile_purchase_order_access VALUES (13,'QA-A',901,44),(13,'QA-A',904,51),(13,'QA-A',905,NULL),(13,'QA-B',906,52)");
+        for (int i = 1001; i <= 1032; i++) {
+            sql.execute("INSERT INTO PurchaseOrder VALUES (" + i + ",'PO-" + i + "','Riverside Works','Endpoint Protection','Device Security',NULL,NULL,'Purchase Order Approved',NULL,NULL,NULL)");
+            sql.execute("INSERT INTO scm_mobile_purchase_order_access VALUES (13,'QA-A'," + i + ",NULL)");
+        }
         String[] formColumns = ("PROJECT_NAME,T_Date,VP_status,SALES_MANAGER_NAME,CUSTOMER_IMPLEMENTOR_NAME,CUSTOMER_IMPLEMENTOR_CONTACT,"
             + "CUSTOMER_IMPLEMENTOR_EMAIL,END_CUSTOMER_NAME,END_CUSTOMER_CONTACT,product_license,SERVER_AVAILABILITY,SERVER_RESPONSIBILITY,"
             + "SERVER_STARTDATE,SERVER_ENDDATE,INSTALL_VELOX_LICENSE,RESPONSIBILTIY_VELOX_LICENSE,VELOX_LICENSE_STARTDATE,VELOX_LICENSE_ENDDATE,"
@@ -439,6 +472,27 @@ public class StagingInitializer extends AbstractAnnotationConfigDispatcherServle
             + " (187,'Completed','Riverside Works','Service Operations','VPN Access','Validate policy plan','Development planning','10.25','Dev Singh',NULL,'15.11.2026')");
         sql.execute("INSERT INTO scm_mobile_task_access VALUES (13,'QA-A',181),(13,'QA-A',182),(13,'QA-B',184),"
             + " (13,'QA-A',185),(13,'QA-A',186),(13,'QA-A',187)");
+        sql.execute("INSERT INTO scm_mobile_project_task VALUES (44,'QA-A',181),(44,'QA-A',182),(44,'QA-B',187),(47,'QA-A',187)");
+    }
+
+    private static void seedKickoffRegister(Statement sql) throws java.sql.SQLException {
+        sql.execute("INSERT INTO ProjectData (SR_NO,PROJECTNAME,CUSTOMERNAME,FUNCTION_NAME,RESPONSIBILITY,PRODUCTSUIT,PRODUCTTOOL,Task_ID)"
+            + " VALUES (60,'Register paging fixture','Riverside Works','Access rollout','Service desk transition','Service Operations','VPN Access','PM-1060')");
+        sql.execute("INSERT INTO scm_mobile_project_access VALUES (19,'QA-A',60)");
+        sql.execute("INSERT INTO PurchaseOrder (SR_NO,vlx_id,customername,ProductSuitName,SecurityToolName,vlx_status)"
+            + " VALUES (970,'PO-REGISTER','Riverside Works','Service Operations','VPN Access','Purchase Order Approved')");
+        sql.execute("INSERT INTO scm_mobile_purchase_order_access VALUES (19,'QA-A',970,60)");
+        sql.execute("INSERT INTO UnderstandingDocument (SR_NO,ud_id,UDStatus,Date,POnumber)"
+            + " VALUES (97,'UD-REGISTER','UD Approved By MD','13-11-2026','PO-REGISTER')");
+        sql.execute("INSERT INTO scm_mobile_project_record VALUES (60,'QA-A','understanding',97)");
+        for (int id = 2201; id <= 2234; id++) {
+            String status = id == 2232 ? "Cancelled" : "Meeting Scheduled";
+            String company = id == 2233 ? "QA-B" : "QA-A";
+            String order = id == 2234 ? "PO-910" : "PO-REGISTER";
+            sql.execute("INSERT INTO ProjectKickOfMeeting (SR_NO,Status,Date,TypesMeeting,Po_Number,UD_number) VALUES ("
+                + id + ",'" + status + "','20-11-2026 09:00','Physical Mode','" + order + "','UD-REGISTER')");
+            sql.execute("INSERT INTO scm_mobile_project_record VALUES (60,'" + company + "','kickoff'," + id + ")");
+        }
     }
 
     private static void seed(Connection db, int id, String username, String displayName, String role, String directory, String email, String phone,
