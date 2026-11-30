@@ -149,7 +149,7 @@ public class job implements Serializable  {
 	private String CDATE;
 	
 	
-	@Column(name = "CURRENT_TIME", columnDefinition = "NVARCHAR(500)")
+	@Column(name = "`CURRENT_TIME`", columnDefinition = "NVARCHAR(500)")
 	private String CURRENT_TIME;
 	
 }

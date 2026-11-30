@@ -11,6 +11,7 @@ import java.util.Date;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 
 import javax.persistence.criteria.CriteriaBuilder.In;
 import javax.servlet.http.HttpServletRequest;
@@ -26,6 +27,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.ModelMap;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -1372,53 +1374,24 @@ public class MasterController {
 	}
 
 	@RequestMapping(value = { "/adduser" }, method = RequestMethod.POST)
-	public JSONArray adduser(ModelMap model, HttpServletRequest request, HttpServletResponse response,
-			HttpSession session) {
-		// System.out.println("Inside adduser Controller@@@@@@@@@@@@ ");
-		PrintWriter out = null;
+	public ResponseEntity<String> adduser(@RequestBody Map<String, Object> payload) {
+		String mail = asString(payload.get("mail"));
+		String cno = asString(payload.get("cno"));
+		String user = asString(payload.get("user"));
+		String pass = asString(payload.get("pass"));
+		String fname = asString(payload.get("fname"));
+		String lname = asString(payload.get("lname"));
+		String cpass = asString(payload.get("cpass"));
+		String cname = asString(payload.get("cname"));
+		String sname = asString(payload.get("sname"));
+		String dname = asString(payload.get("dname"));
 
-		try {
-			out = response.getWriter();
-			String mail = request.getParameter("mail");
-			String cno = request.getParameter("cno");
-			String user = request.getParameter("user");
-			String pass = request.getParameter("pass");
-			String fname = request.getParameter("fname");
-			String lname = request.getParameter("lname");
-			String cpass = request.getParameter("cpass");
-			String cname = request.getParameter("cname");
-			String sname = request.getParameter("sname");
-			String dname = request.getParameter("dname");
+		String final_response = AllMasters.adduser(mail, cno, user, pass, fname, lname, cpass, cname, sname, dname);
+		return ResponseEntity.ok(final_response);
+	}
 
-			// System.out.println("mail is = " + mail);
-			// System.out.println("cno is = " + cno);
-			// System.out.println("user is = " + user);
-			// System.out.println("pass is = " + pass);
-			// System.out.println("fname is = " + fname);
-			// System.out.println("lname is = " + lname);
-			// System.out.println("cpass is = " + cpass);
-			// System.out.println("cname is = " + cname);
-			// System.out.println("sname is = " + sname);
-			// System.out.println("dname is = " + dname);
-
-			String final_response = AllMasters.adduser(mail, cno, user, pass, fname, lname, cpass, cname, sname, dname);
-
-			// System.out.println("MastersControllerrrr reponse is = " + final_response);
-
-			out.print(final_response);
-
-			// System.out.println("SITE NAME GET SUCCESS");
-
-		} catch (Exception e) {
-			e.printStackTrace();
-		}
-
-		finally {
-			out.close();
-		}
-//		return "Dashboard";
-		return null;
-
+	private static String asString(Object value) {
+		return value == null ? null : String.valueOf(value);
 	}
 
 	@RequestMapping(value = { "/addTicketOwner" }, method = RequestMethod.POST)

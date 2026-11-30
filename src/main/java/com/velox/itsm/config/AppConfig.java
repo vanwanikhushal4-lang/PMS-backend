@@ -1,27 +1,19 @@
 package com.velox.itsm.config;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.support.ResourceBundleMessageSource;
-import org.springframework.format.FormatterRegistry;
 import org.springframework.web.multipart.commons.CommonsMultipartResolver;
-import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import org.springframework.web.servlet.config.annotation.PathMatchConfigurer;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
-import org.springframework.web.servlet.config.annotation.ViewResolverRegistry;
-import org.springframework.web.servlet.config.annotation.WebMvcConfigurerAdapter;
-import org.springframework.web.servlet.view.InternalResourceViewResolver;
-import org.springframework.web.servlet.view.JstlView;
+import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 //import com.velox.nms.converter.RoleToUserProfileConverter;
 
 @Configuration
-@EnableWebMvc
-@ComponentScan(basePackages = "com.velox.itsm.*")
-public class AppConfig extends WebMvcConfigurerAdapter  {
+public class AppConfig implements WebMvcConfigurer {
 	
 //	
 //	@Autowired
@@ -36,32 +28,14 @@ public class AppConfig extends WebMvcConfigurerAdapter  {
             return resolver;
     }  
 	
-
-	/**
-     * Configure ViewResolvers to deliver preferred views.
-     */
-	@Override
-	public void configureViewResolvers(ViewResolverRegistry registry) {
-
-		InternalResourceViewResolver viewResolver = new InternalResourceViewResolver();
-		
-		viewResolver.setViewClass(JstlView.class);
-		
-		viewResolver.setPrefix("/WEB-INF/views/");
-		viewResolver.setSuffix(".jsp");
-		registry.viewResolver(viewResolver);
-		
-//		InternalResourceViewResolver viewResolver1 = new InternalResourceViewResolver();
-//		viewResolver.setViewClass(JstlView.class);
-//		viewResolver.setOrder(0);
-//		viewResolver.setPrefix("/WEB-INF/views/ATM/parameter/");
-//		viewResolver.setSuffix(".jsp");
-//		registry.viewResolver(viewResolver1);
-	}
-	
 	/**
      * Configure ResourceHandlers to serve static resources like CSS/ Javascript etc...
      */
+    @Override
+    public void addViewControllers(ViewControllerRegistry registry) {
+        registry.addViewController("/").setViewName("forward:/index.jsp");
+    }
+
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         registry.addResourceHandler("/static/**").addResourceLocations("/static/");

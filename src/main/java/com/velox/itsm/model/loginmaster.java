@@ -83,7 +83,7 @@ public class loginmaster implements Serializable {
 	@Column(columnDefinition = "NVARCHAR(500)")
 	private String SIDEBAR_SCOPE;
 	
-	@Column(columnDefinition = "NVARCHAR(25500)")
+	@Column(columnDefinition = "TEXT")
 	private String USER_ACTIVITY;
 	
 	@Column(columnDefinition = "NVARCHAR(500)")

@@ -8,10 +8,8 @@ import org.hibernate.SessionFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Primary;
-import org.springframework.context.annotation.PropertySource;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.orm.hibernate5.HibernateTransactionManager;
@@ -22,8 +20,6 @@ import com.velox.itsm.ATM.ApplicationPropertyReader;
 
 @Configuration
 @EnableTransactionManagement
-@ComponentScan({ "com.velox.itsm.config" })
-@PropertySource(value = { "classpath:application.properties" })
 public class HibernateConfiguration {
 
 	@Autowired

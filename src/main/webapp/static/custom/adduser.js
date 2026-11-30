@@ -1030,17 +1030,19 @@ function saveDataUser() {
     $.ajax({
         url: serviceUrl,
         type: 'post',
-        data: 'mail=' + $("#mail").val()
-                + '&cno=' + $("#cno").val()
-                + '&user=' + $("#user").val()
-                + '&pass=' + $("#pass").val()
-                + '&fname=' + $("#fname").val()
-                + '&lname=' + $("#lname").val()
-                + '&cpass=' + $("#Cpass").val()
-                + '&cname=' + $("#cname").val()
-                + '&sname=' + $("#sname").val()
-                + '&dname=' + $("#dname").val(),
-               //+ '&athorrrr=' + $("#athorrrr").val(),
+        contentType: 'application/json',
+        data: JSON.stringify({
+            mail: $("#mail").val(),
+            cno: $("#cno").val(),
+            user: $("#user").val(),
+            pass: $("#pass").val(),
+            fname: $("#fname").val(),
+            lname: $("#lname").val(),
+            cpass: $("#Cpass").val(),
+            cname: $("#cname").val(),
+            sname: $("#sname").val(),
+            dname: $("#dname").val()
+        }),
         success: function(data) {
 //        	alert(data)
             if (data == "success") {

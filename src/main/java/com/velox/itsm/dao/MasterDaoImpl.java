@@ -2133,7 +2133,8 @@ public class MasterDaoImpl extends AbstractDao<Integer, companynames> implements
 
 			//// //System.out.println("inside adduser");
 			Query query = sessionFactory.getCurrentSession()
-					.createQuery("from usermaster where USERNAME='" + user + "'");
+					.createQuery("from usermaster where USERNAME = :user");
+			query.setParameter("user", user);
 			usermaster data = (usermaster) query.uniqueResult();
 			if (data != null) {
 				status = "duplicate";
