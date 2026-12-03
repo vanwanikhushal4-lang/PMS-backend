@@ -24,6 +24,8 @@ public class JwtService {
 
 	private static final String CLAIM_PURPOSE = "purpose";
 	private static final String PURPOSE_ACCESS = "access";
+	private static final String PURPOSE_MFA = "mfa";
+	private static final long MFA_TTL_MS = 5 * 60_000L;
 
 	private final Key signingKey;
 	private final long expirationMs;
@@ -58,13 +60,29 @@ public class JwtService {
 	}
 
 	public String generateToken(MobileUserClaims user) {
+		return buildToken(user, PURPOSE_ACCESS, expirationMs);
+	}
+
+	public String generateMfaToken(MobileUserClaims user) {
+		return buildToken(user, PURPOSE_MFA, MFA_TTL_MS);
+	}
+
+	public MobileUserClaims parseToken(String token) {
+		return parseTokenWithPurpose(token, PURPOSE_ACCESS);
+	}
+
+	public MobileUserClaims parseMfaToken(String token) {
+		return parseTokenWithPurpose(token, PURPOSE_MFA);
+	}
+
+	private String buildToken(MobileUserClaims user, String purpose, long ttlMs) {
 		Date now = new Date();
-		Date expiry = new Date(now.getTime() + expirationMs);
+		Date expiry = new Date(now.getTime() + ttlMs);
 		return Jwts.builder()
 				.setSubject(user.getUsername())
 				.setIssuedAt(now)
 				.setExpiration(expiry)
-				.claim(CLAIM_PURPOSE, PURPOSE_ACCESS)
+				.claim(CLAIM_PURPOSE, purpose)
 				.claim("fullname", user.getFullname())
 				.claim("role", user.getRole())
 				.claim("company", user.getCompany())
@@ -77,13 +95,13 @@ public class JwtService {
 				.compact();
 	}
 
-	public MobileUserClaims parseToken(String token) {
+	private MobileUserClaims parseTokenWithPurpose(String token, String expectedPurpose) {
 		Claims claims = Jwts.parserBuilder()
 				.setSigningKey(signingKey)
 				.build()
 				.parseClaimsJws(token)
 				.getBody();
-		if (!PURPOSE_ACCESS.equals(claims.get(CLAIM_PURPOSE, String.class))) {
+		if (!expectedPurpose.equals(claims.get(CLAIM_PURPOSE, String.class))) {
 			throw new IllegalArgumentException("Invalid token purpose");
 		}
 		List<String> permissions = new ArrayList<>();

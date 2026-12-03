@@ -17,7 +17,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.velox.itsm.model.DaywiseTask;
 import com.velox.itsm.model.ProjectData;
+import com.velox.itsm.model.ReviseDateHistory;
 import com.velox.itsm.model.Update_Todays_Progress;
+import com.velox.itsm.model.loginmaster;
 
 /**
  * Queries and updates existing SCM project/task tables for mobile REST endpoints.
@@ -28,6 +30,7 @@ public class MobilePmsService {
 
 	private static final DateTimeFormatter TASK_UPDATE_FORMAT = DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm");
 	private static final DateTimeFormatter PROGRESS_DATE_FORMAT = DateTimeFormatter.ofPattern("dd.MM.yyyy");
+	private static final DateTimeFormatter ASSIGN_TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm");
 
 	private final SessionFactory sessionFactory;
 
@@ -264,6 +267,298 @@ public class MobilePmsService {
 		ProjectSummary summary = new ProjectSummary(customerName, productSuit, productTool, functionName);
 		summary.attachProjectData(pd);
 		return summary.toMap();
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getAssignOptions(MobileUserClaims user, String searchQuery) {
+		String filter = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
+		StringBuilder hql = new StringBuilder(
+				"FROM loginmaster WHERE COMPANY = :company AND FULL_NAME IS NOT NULL AND FULL_NAME <> '' ");
+		hql.append("ORDER BY FULL_NAME ASC");
+		Query userQuery = currentSession().createQuery(hql.toString());
+		userQuery.setParameter("company", trimOrEmpty(user.getCompany()));
+		List<loginmaster> users = userQuery.list();
+
+		List<Map<String, Object>> assignees = new ArrayList<>();
+		for (loginmaster lm : users) {
+			String fullname = trimOrEmpty(lm.getFULL_NAME());
+			String username = trimOrEmpty(lm.getUSERNAME());
+			if (fullname.isEmpty()) {
+				continue;
+			}
+			if (!filter.isEmpty() && !fullname.toLowerCase(Locale.ROOT).contains(filter)
+					&& !username.toLowerCase(Locale.ROOT).contains(filter)) {
+				continue;
+			}
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("username", username);
+			row.put("fullname", fullname);
+			row.put("role", nonEmptyOrDefault(lm.getROLE_TYPE(), "NA"));
+			row.put("designation", nonEmptyOrDefault(lm.getDESIGNATION(), "NA"));
+			row.put("department", nonEmptyOrDefault(lm.getDEPARTMENT(), "NA"));
+			assignees.add(row);
+		}
+
+		List<Object> rawFunctions = currentSession()
+				.createSQLQuery("SELECT DISTINCT FUNCTION_NAME FROM functionmaster ORDER BY FUNCTION_NAME ASC")
+				.list();
+		List<String> functions = new ArrayList<>(rawFunctions.size());
+		for (Object fn : rawFunctions) {
+			if (fn != null && !fn.toString().trim().isEmpty()) {
+				functions.add(fn.toString().trim());
+			}
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("assignees", assignees);
+		response.put("functions", functions);
+		return response;
+	}
+
+	public Map<String, Object> createTask(MobileCreateTaskRequest req, MobileUserClaims user) {
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Task payload is required");
+		}
+		String customer = trimOrEmpty(req.getCustomer());
+		String productSuit = trimOrEmpty(req.getProductSuit());
+		String productTool = trimOrEmpty(req.getProductTool());
+		String module = trimOrEmpty(req.getModule());
+		String description = trimOrEmpty(req.getDescription());
+		String assignedTo = trimOrEmpty(req.getAssignedTo());
+
+		if (customer.isEmpty() || productSuit.isEmpty() || productTool.isEmpty()
+				|| module.isEmpty() || assignedTo.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"customer, productSuit, productTool, module, and assignedTo are required");
+		}
+
+		Integer maxSrNo = (Integer) currentSession()
+				.createQuery("SELECT MAX(SR_NO) FROM DaywiseTask")
+				.uniqueResult();
+		int nextSrNo = maxSrNo == null ? 1 : maxSrNo + 1;
+
+		LocalDateTime now = LocalDateTime.now();
+		DaywiseTask task = new DaywiseTask();
+		task.setSR_NO(nextSrNo);
+		task.setTask_ID(customer + "-" + nextSrNo);
+		task.setCUSTOMERNAME(customer);
+		task.setPRODUCTSUIT(productSuit);
+		task.setPRODUCTTOOL(productTool);
+		task.setFUNCTION_NAME(nonEmptyOrDefault(req.getFunctionName(), "DEVELOPMENT"));
+		task.setMODULE_NAME(module);
+		task.setSUB_MODULE_NAME(nonEmptyOrDefault(req.getSubModule(), "NA"));
+		task.setDESCRIPTION(description.isEmpty() ? module : description);
+		task.setRESPONSIBILITY(nonEmptyOrDefault(req.getResponsibility(), "Developer"));
+		task.setPRIORITY(nonEmptyOrDefault(req.getPriority(), "Medium"));
+		task.setWEIGHTAGE(nonEmptyOrDefault(req.getWeightage(), "0"));
+		task.setASSIGNBY(requireFullname(user));
+		task.setDEVELOPER_NAME(assignedTo);
+		task.setTEAM_LEADER(nonEmptyOrDefault(req.getTeamLeader(), requireFullname(user)));
+		task.setMANAGER_NAME(nonEmptyOrDefault(req.getManager(), ""));
+		task.setTESTER_NAME(nonEmptyOrDefault(req.getTester(), ""));
+		task.setSTART_DATE(trimOrEmpty(req.getStartDate()));
+		task.setEND_DATE(trimOrEmpty(req.getEndDate()));
+		task.setREMARK(nonEmptyOrDefault(req.getRemark(), "NA"));
+		task.setSTATUS("Pending");
+		task.setAssign_date(now.format(PROGRESS_DATE_FORMAT));
+		task.setAssign_time(now.format(ASSIGN_TIME_FORMAT));
+
+		currentSession().save(task);
+		return toTaskMap(task);
+	}
+
+	public Map<String, Object> reassignTask(int taskId, String assignedTo, MobileUserClaims user) {
+		String targetAssignee = trimOrEmpty(assignedTo);
+		if (targetAssignee.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "assignedTo is required");
+		}
+		DaywiseTask task = requireAuthorizedTask(taskId, user);
+		if (!canManageTask(task, user)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only the assigner, team leader, manager, or admin can reassign this task");
+		}
+		if ("Completed".equalsIgnoreCase(task.getSTATUS())) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "task_completed",
+					"Completed tasks cannot be reassigned");
+		}
+		task.setDEVELOPER_NAME(targetAssignee);
+		task.setTaskUpdateDate(LocalDateTime.now().format(TASK_UPDATE_FORMAT));
+		currentSession().update(task);
+		return toTaskMap(task);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> getDateRequests(MobileUserClaims user, String scope) {
+		String fullname = requireFullname(user);
+		boolean privileged = isPrivilegedRole(user.getRole());
+		String normalizedScope = scope == null ? "all" : scope.trim().toLowerCase(Locale.ROOT);
+
+		StringBuilder hql = new StringBuilder(
+				"FROM DaywiseTask WHERE updateDate_Status = 'Pending for approval' ");
+		if ("mine".equals(normalizedScope)) {
+			hql.append("AND (DEVELOPER_NAME = :fullname OR dateUpdateBy = :fullname) ");
+		} else if ("review".equals(normalizedScope)) {
+			if (!privileged) {
+				hql.append("AND (TEAM_LEADER = :fullname OR MANAGER_NAME = :fullname OR ASSIGNBY = :fullname) ");
+			}
+		} else if (!privileged) {
+			hql.append("AND (DEVELOPER_NAME = :fullname OR dateUpdateBy = :fullname "
+					+ "OR TEAM_LEADER = :fullname OR MANAGER_NAME = :fullname OR ASSIGNBY = :fullname) ");
+		}
+		hql.append("ORDER BY SR_NO DESC");
+
+		Query query = currentSession().createQuery(hql.toString());
+		if (hql.indexOf(":fullname") >= 0) {
+			query.setParameter("fullname", fullname);
+		}
+		return toTaskMaps(query.list());
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getDateHistory(int taskId, MobileUserClaims user) {
+		DaywiseTask task = requireAuthorizedTask(taskId, user);
+		String taskKey = resolvedTaskKey(task);
+		Query query = currentSession().createQuery(
+				"FROM ReviseDateHistory WHERE TASK_ID = :taskKey OR TASK_ID = :srNo ORDER BY SR_NO DESC");
+		query.setParameter("taskKey", taskKey);
+		query.setParameter("srNo", String.valueOf(task.getSR_NO()));
+		List<ReviseDateHistory> rows = query.list();
+
+		List<Map<String, Object>> history = new ArrayList<>(rows.size());
+		for (ReviseDateHistory r : rows) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("id", r.getSR_NO());
+			item.put("taskId", nonEmptyOrDefault(r.getTASK_ID(), taskKey));
+			item.put("oldStartDate", nonEmptyOrDefault(r.getSTART_DATE(), ""));
+			item.put("revisedStartDate", nonEmptyOrDefault(r.getREVISE_START_DATE(), ""));
+			item.put("oldEndDate", nonEmptyOrDefault(r.getEND_DATE(), ""));
+			item.put("revisedEndDate", nonEmptyOrDefault(r.getREVISE_END_DATE(), ""));
+			item.put("approvedDate", nonEmptyOrDefault(r.getAPPROVED_DATE(), ""));
+			item.put("approvedBy", nonEmptyOrDefault(r.getAPPROVED_BY(), ""));
+			item.put("reason", nonEmptyOrDefault(r.getREVISE_REASON(), ""));
+			history.add(item);
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("task", toTaskMap(task));
+		response.put("history", history);
+		return response;
+	}
+
+	public Map<String, Object> requestDateRevision(int taskId, MobileDateRequestDto req, MobileUserClaims user) {
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Date request payload is required");
+		}
+		String endDate = trimOrEmpty(req.getEndDate());
+		String startDate = trimOrEmpty(req.getStartDate());
+		String reason = trimOrEmpty(req.getReason());
+		if (endDate.isEmpty() || reason.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"endDate and reason are required");
+		}
+		DaywiseTask task = requireAuthorizedTask(taskId, user);
+		if ("Completed".equalsIgnoreCase(task.getSTATUS())) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "task_completed",
+					"Cannot revise dates on a completed task");
+		}
+
+		int count = 0;
+		if (!isBlank(task.getUpdateDateCount())) {
+			try {
+				count = Integer.parseInt(task.getUpdateDateCount().trim());
+			} catch (NumberFormatException ignored) {
+				count = 0;
+			}
+		}
+		count++;
+
+		String nowStr = LocalDateTime.now().format(PROGRESS_DATE_FORMAT) + " "
+				+ LocalDateTime.now().format(ASSIGN_TIME_FORMAT);
+		task.setUpdateDateCount(String.valueOf(count));
+		task.setUpdateStarts_Date(startDate.isEmpty() ? trimOrEmpty(task.getSTART_DATE()) : startDate);
+		task.setUpdateEnd_Date(endDate);
+		task.setUpdateDates_Reason(reason);
+		task.setUpdateTimeDate(nowStr);
+		task.setDateUpdateBy(requireFullname(user));
+		task.setUpdateDate_Status("Pending for approval");
+		currentSession().update(task);
+		return toTaskMap(task);
+	}
+
+	public Map<String, Object> decideDateRevision(int taskId, MobileDateDecisionRequest req, MobileUserClaims user) {
+		DaywiseTask task = requireAuthorizedTask(taskId, user);
+		if (!canManageTask(task, user)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only a team leader, manager, assigner, or admin can review date requests");
+		}
+		if (!"Pending for approval".equalsIgnoreCase(trimOrEmpty(task.getUpdateDate_Status()))) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "no_pending_date_request",
+					"Task does not have a pending date revision request");
+		}
+		String fullname = requireFullname(user);
+		if (!isPrivilegedRole(user.getRole()) && fullname.equals(task.getDateUpdateBy())) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Requester cannot approve their own date revision request");
+		}
+
+		String decision = (req == null || isBlank(req.getDecision()))
+				? "approve"
+				: req.getDecision().trim().toLowerCase(Locale.ROOT);
+		if (!"approve".equals(decision) && !"reject".equals(decision)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"decision must be 'approve' or 'reject'");
+		}
+
+		String nowStr = LocalDateTime.now().format(PROGRESS_DATE_FORMAT) + " "
+				+ LocalDateTime.now().format(ASSIGN_TIME_FORMAT);
+
+		if ("approve".equals(decision)) {
+			String oldStart = trimOrEmpty(task.getSTART_DATE());
+			String oldEnd = trimOrEmpty(task.getEND_DATE());
+			String newStart = isBlank(task.getUpdateStarts_Date()) ? oldStart : task.getUpdateStarts_Date().trim();
+			String newEnd = isBlank(task.getUpdateEnd_Date()) ? oldEnd : task.getUpdateEnd_Date().trim();
+
+			ReviseDateHistory history = new ReviseDateHistory();
+			history.setTASK_ID(resolvedTaskKey(task));
+			history.setSTART_DATE(oldStart);
+			history.setREVISE_START_DATE(newStart);
+			history.setEND_DATE(oldEnd);
+			history.setREVISE_END_DATE(newEnd);
+			history.setAPPROVED_DATE(nowStr);
+			history.setAPPROVED_BY(fullname);
+			history.setREVISE_REASON(nonEmptyOrDefault(task.getUpdateDates_Reason(), ""));
+			currentSession().save(history);
+
+			if (!newStart.isEmpty()) {
+				task.setSTART_DATE(newStart);
+			}
+			if (!newEnd.isEmpty()) {
+				task.setEND_DATE(newEnd);
+			}
+			task.setUpdateDate_Status("Date Approved");
+		} else {
+			String rejectReason = req == null ? "" : trimOrEmpty(req.getReason());
+			if (!rejectReason.isEmpty()) {
+				task.setUpdateDates_Reason(rejectReason);
+			}
+			task.setUpdateDate_Status("Date Rejected");
+		}
+		task.setTaskUpdateDate(LocalDateTime.now().format(TASK_UPDATE_FORMAT));
+		currentSession().update(task);
+		return toTaskMap(task);
+	}
+
+	private static boolean canManageTask(DaywiseTask task, MobileUserClaims user) {
+		if (isPrivilegedRole(user.getRole())) {
+			return true;
+		}
+		String fullname = requireFullname(user);
+		return fullname.equals(task.getASSIGNBY())
+				|| fullname.equals(task.getTEAM_LEADER())
+				|| fullname.equals(task.getMANAGER_NAME());
 	}
 
 	private Session currentSession() {

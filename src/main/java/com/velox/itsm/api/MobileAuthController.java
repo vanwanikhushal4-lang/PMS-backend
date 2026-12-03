@@ -21,6 +21,8 @@ import org.springframework.web.bind.annotation.RestController;
 import com.velox.itsm.dao.LoginDao;
 import com.velox.itsm.service.LoginService;
 
+import io.jsonwebtoken.JwtException;
+
 /**
  * JSON authentication endpoints for mobile clients.
  */
@@ -74,15 +76,6 @@ public class MobileAuthController {
 				? mfaArray.getJSONObject(0).optString("MFA_TYPE", "OFF")
 				: "OFF";
 
-		if (mfaType != null && !"OFF".equalsIgnoreCase(mfaType)) {
-			Map<String, Object> mfaBody = new LinkedHashMap<>();
-			mfaBody.put("mfaRequired", true);
-			mfaBody.put("mfaType", mfaType);
-			mfaBody.put("username", auth.optString("USERNAME", username));
-			mfaBody.put("role", role);
-			return noStore(HttpStatus.OK, mfaBody);
-		}
-
 		List<String> permissions = parsePermissions(auth.optString("SIDEBARSCOPE", ""));
 		MobileUserClaims claims = new MobileUserClaims(
 				auth.optString("USERNAME", username),
@@ -95,6 +88,49 @@ public class MobileAuthController {
 				auth.optString("DEPARTMENT", ""),
 				permissions);
 
+		if (mfaType != null && !"OFF".equalsIgnoreCase(mfaType)) {
+			Map<String, Object> mfaBody = new LinkedHashMap<>();
+			mfaBody.put("mfaRequired", true);
+			mfaBody.put("mfaType", mfaType);
+			mfaBody.put("challengeToken", jwtService.generateMfaToken(claims));
+			mfaBody.put("username", claims.getUsername());
+			mfaBody.put("role", role);
+			return noStore(HttpStatus.OK, mfaBody);
+		}
+
+		return issueAccessResponse(claims);
+	}
+
+	@PostMapping("/verify-otp")
+	public ResponseEntity<Map<String, Object>> verifyOtp(@RequestBody MobileVerifyOtpRequest request) {
+		String challengeToken = trimOrEmpty(request.getChallengeToken());
+		String otp = trimOrEmpty(request.getOtp());
+		if (challengeToken.isEmpty() || otp.isEmpty()) {
+			return noStore(HttpStatus.BAD_REQUEST, errorBody("invalid_request",
+					"challengeToken and otp are required"));
+		}
+
+		MobileUserClaims claims;
+		try {
+			claims = jwtService.parseMfaToken(challengeToken);
+		} catch (JwtException | IllegalArgumentException ex) {
+			return noStore(HttpStatus.UNAUTHORIZED, errorBody("invalid_challenge",
+					"MFA challenge token is invalid or expired"));
+		}
+
+		if (!otp.matches("\\d{4,8}") || claims.getUsername().contains("'") || claims.getRole().contains("'")) {
+			return noStore(HttpStatus.UNAUTHORIZED, errorBody("invalid_otp", "Invalid verification code"));
+		}
+
+		String otpStatus = loginDao.verifyOTP(claims.getUsername(), claims.getRole(), otp);
+		if (!"success".equalsIgnoreCase(otpStatus)) {
+			return noStore(HttpStatus.UNAUTHORIZED, errorBody("invalid_otp", "Invalid verification code"));
+		}
+
+		return issueAccessResponse(claims);
+	}
+
+	private ResponseEntity<Map<String, Object>> issueAccessResponse(MobileUserClaims claims) {
 		String token = jwtService.generateToken(claims);
 		loginService.setactivestatus(claims.getUsername(), "Login");
 

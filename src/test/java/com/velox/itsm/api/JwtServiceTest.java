@@ -56,4 +56,22 @@ class JwtServiceTest {
 
 		assertThrows(JwtException.class, () -> service.parseToken(token));
 	}
+
+	@Test
+	void generatesMfaTokenAndEnforcesTokenPurpose() {
+		JwtService service = new JwtService(TEST_SECRET, 60_000L);
+		MobileUserClaims claims = new MobileUserClaims(
+				"10473", "Dev", "Developer", "Velox", "vspl", "Dev", "Vashi", "IT",
+				Arrays.asList("Home", "PMS"));
+
+		String mfaToken = service.generateMfaToken(claims);
+		MobileUserClaims parsedMfa = service.parseMfaToken(mfaToken);
+		assertEquals("10473", parsedMfa.getUsername());
+		assertEquals("vspl", parsedMfa.getCompanyCode());
+
+		// Access parser rejects MFA token, and MFA parser rejects access token
+		assertThrows(IllegalArgumentException.class, () -> service.parseToken(mfaToken));
+		String accessToken = service.generateToken(claims);
+		assertThrows(IllegalArgumentException.class, () -> service.parseMfaToken(accessToken));
+	}
 }
