@@ -1,19 +1,26 @@
 package com.velox.itsm.config;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.MessageSource;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.support.ResourceBundleMessageSource;
 import org.springframework.web.multipart.commons.CommonsMultipartResolver;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.PathMatchConfigurer;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
 import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
+import com.velox.itsm.api.JwtAuthInterceptor;
+
 //import com.velox.nms.converter.RoleToUserProfileConverter;
 
 @Configuration
 public class AppConfig implements WebMvcConfigurer {
+
+	@Autowired
+	private JwtAuthInterceptor jwtAuthInterceptor;
 	
 //	
 //	@Autowired
@@ -34,6 +41,13 @@ public class AppConfig implements WebMvcConfigurer {
     @Override
     public void addViewControllers(ViewControllerRegistry registry) {
         registry.addViewController("/").setViewName("forward:/index.jsp");
+    }
+
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(jwtAuthInterceptor)
+                .addPathPatterns("/api/mobile/**")
+                .excludePathPatterns("/api/mobile/auth/login");
     }
 
     @Override

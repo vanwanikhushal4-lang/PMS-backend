@@ -7752,9 +7752,6 @@ public class MasterDaoImpl extends AbstractDao<Integer, companynames> implements
 			String rtype, String row, String vipLogin, String categoryMulti1, String groupMulti1, String designation,
 			String visibility, String cat_with_company, String selectedSideBarValuesFinal, String gender) {
 
-		
-		System.out.println("password::::::"+pass);
-		
 		LocalDate currentDate = LocalDate.now();
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd");
         String registrationDate = currentDate.format(formatter);

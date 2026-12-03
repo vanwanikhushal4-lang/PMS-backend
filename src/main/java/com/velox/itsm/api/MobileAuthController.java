@@ -1,0 +1,155 @@
+package com.velox.itsm.api;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import javax.servlet.http.HttpServletRequest;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.velox.itsm.dao.LoginDao;
+import com.velox.itsm.service.LoginService;
+
+/**
+ * JSON authentication endpoints for mobile clients.
+ */
+@RestController
+@RequestMapping("/api/mobile/auth")
+public class MobileAuthController {
+
+	private final LoginService loginService;
+	private final LoginDao loginDao;
+	private final JwtService jwtService;
+
+	public MobileAuthController(LoginService loginService, LoginDao loginDao, JwtService jwtService) {
+		this.loginService = loginService;
+		this.loginDao = loginDao;
+		this.jwtService = jwtService;
+	}
+
+	@PostMapping("/login")
+	public ResponseEntity<Map<String, Object>> login(@RequestBody MobileLoginRequest request) {
+		String companyCode = trimOrEmpty(request.getCompanyCode());
+		String username = trimOrEmpty(request.getUsername());
+		String password = request.getPassword() == null ? "" : request.getPassword();
+
+		if (companyCode.isEmpty() || username.isEmpty() || password.isEmpty()) {
+			return noStore(HttpStatus.BAD_REQUEST, errorBody("invalid_request",
+					"companyCode, username, and password are required"));
+		}
+		if (companyCode.contains("'") || username.contains("'")) {
+			return noStore(HttpStatus.UNAUTHORIZED, errorBody("invalid_credentials",
+					"Invalid company code, username, or password"));
+		}
+
+		JSONArray authArray = loginService.getAuthentication(username, password, companyCode);
+		if (authArray == null || authArray.length() == 0) {
+			return noStore(HttpStatus.UNAUTHORIZED, errorBody("invalid_credentials",
+					"Invalid company code, username, or password"));
+		}
+
+		JSONObject auth = authArray.getJSONObject(0);
+		String status = auth.optString("STATUS", "Fail");
+		if (!"Pass".equals(status)) {
+			String message = "nocompanycode".equals(status)
+					? "Invalid company code"
+					: "Invalid username or password";
+			return noStore(HttpStatus.UNAUTHORIZED, errorBody("invalid_credentials", message));
+		}
+
+		String role = auth.optString("ROLE", "");
+		JSONArray mfaArray = loginDao.checkMFAType(username, role);
+		String mfaType = (mfaArray != null && mfaArray.length() > 0)
+				? mfaArray.getJSONObject(0).optString("MFA_TYPE", "OFF")
+				: "OFF";
+
+		if (mfaType != null && !"OFF".equalsIgnoreCase(mfaType)) {
+			Map<String, Object> mfaBody = new LinkedHashMap<>();
+			mfaBody.put("mfaRequired", true);
+			mfaBody.put("mfaType", mfaType);
+			mfaBody.put("username", auth.optString("USERNAME", username));
+			mfaBody.put("role", role);
+			return noStore(HttpStatus.OK, mfaBody);
+		}
+
+		List<String> permissions = parsePermissions(auth.optString("SIDEBARSCOPE", ""));
+		MobileUserClaims claims = new MobileUserClaims(
+				auth.optString("USERNAME", username),
+				auth.optString("FULLNAME", ""),
+				role,
+				auth.optString("companyname", ""),
+				companyCode,
+				auth.optString("DESIGNATION", ""),
+				auth.optString("BRANCH", ""),
+				auth.optString("DEPARTMENT", ""),
+				permissions);
+
+		String token = jwtService.generateToken(claims);
+		loginService.setactivestatus(claims.getUsername(), "Login");
+
+		Map<String, Object> body = new LinkedHashMap<>();
+		body.put("token", token);
+		body.put("tokenType", "Bearer");
+		body.put("expiresIn", jwtService.getExpirationMs());
+		body.put("mfaRequired", false);
+		body.put("username", claims.getUsername());
+		body.put("fullname", claims.getFullname());
+		body.put("role", claims.getRole());
+		body.put("designation", claims.getDesignation());
+		body.put("company", claims.getCompany());
+		body.put("companyCode", claims.getCompanyCode());
+		body.put("branch", claims.getBranch());
+		body.put("department", claims.getDepartment());
+		body.put("permissions", claims.getPermissions());
+		return noStore(HttpStatus.OK, body);
+	}
+
+	@GetMapping("/me")
+	public ResponseEntity<MobileUserClaims> me(HttpServletRequest request) {
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(JwtAuthInterceptor.requireUser(request));
+	}
+
+	private static List<String> parsePermissions(String rawScope) {
+		List<String> permissions = new ArrayList<>();
+		if (rawScope == null || rawScope.trim().isEmpty() || "NA".equalsIgnoreCase(rawScope.trim())) {
+			return permissions;
+		}
+		for (String part : rawScope.split(",")) {
+			String trimmed = part.trim();
+			if (!trimmed.isEmpty() && !"NA".equalsIgnoreCase(trimmed)) {
+				permissions.add(trimmed);
+			}
+		}
+		return permissions;
+	}
+
+	private static String trimOrEmpty(String value) {
+		return value == null ? "" : value.trim();
+	}
+
+	private static Map<String, Object> errorBody(String code, String message) {
+		Map<String, Object> body = new LinkedHashMap<>();
+		body.put("error", code);
+		body.put("message", message);
+		return body;
+	}
+
+	private static ResponseEntity<Map<String, Object>> noStore(HttpStatus status, Map<String, Object> body) {
+		return ResponseEntity.status(status)
+				.cacheControl(CacheControl.noStore())
+				.body(body);
+	}
+}

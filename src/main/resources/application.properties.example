@@ -24,3 +24,7 @@ OPERATING_SYSTEM:1337
 FILE_PULL:5561
 FILE_PUSH:5565
 QR_Code_Path:/var/lib/scm/Barcode.png
+
+# Generate a 256-bit (32-byte) Base64 secret before running
+jwt.secret=
+jwt.expiration-ms=86400000

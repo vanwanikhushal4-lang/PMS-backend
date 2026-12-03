@@ -57,7 +57,6 @@ public class LoginController {
 
 			String userfullname = null;
 			System.out.println("Username is = " + username);
-			System.out.println("Password is = " + Password);
 			System.out.println("Company Code is = " + companycode);
 			
 
@@ -357,7 +356,6 @@ public class LoginController {
 
 			System.out.println("name: " + name);
 			System.out.println("usertype: " + usertype);
-			System.out.println("pass: " + pass);
 
 			String final_response = LoginService.Setpassword(name, usertype, pass);
 
@@ -651,7 +649,6 @@ public class LoginController {
 
 			System.out.println("name: " + name);
 			System.out.println("usertype: " + usertype);
-			System.out.println("pass: " + pass);
 
 			String final_response = LoginService.SetpasswordNew(name, usertype, pass);
 
