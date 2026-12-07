@@ -38,6 +38,16 @@ public class MobileTicketController {
 				.body(ticketService.listTickets(status, user));
 	}
 
+	@GetMapping("/assignees")
+	public ResponseEntity<Map<String, Object>> assignees(
+			@RequestParam(value = "q", required = false) String query,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(ticketService.getAssignees(user, query));
+	}
+
 	@GetMapping("/{id}")
 	public ResponseEntity<Map<String, Object>> detail(
 			@PathVariable("id") String id,
@@ -46,6 +56,16 @@ public class MobileTicketController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(ticketService.getTicketDetail(id, user));
+	}
+
+	@GetMapping("/{id}/sla")
+	public ResponseEntity<Map<String, Object>> sla(
+			@PathVariable("id") String id,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(ticketService.getTicketSlaAndEscalation(id, user));
 	}
 
 	@PostMapping
@@ -67,5 +87,38 @@ public class MobileTicketController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(ticketService.addComment(id, body, user));
+	}
+
+	@PostMapping("/{id}/assign")
+	public ResponseEntity<Map<String, Object>> assign(
+			@PathVariable("id") String id,
+			@RequestBody MobileAssignTicketRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(ticketService.assignTicket(id, body, user));
+	}
+
+	@PostMapping("/{id}/resolve")
+	public ResponseEntity<Map<String, Object>> resolve(
+			@PathVariable("id") String id,
+			@RequestBody MobileResolveTicketRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(ticketService.resolveOrUpdateTicket(id, body, user));
+	}
+
+	@PostMapping("/{id}/close")
+	public ResponseEntity<Map<String, Object>> close(
+			@PathVariable("id") String id,
+			@RequestBody(required = false) MobileCloseTicketRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(ticketService.closeTicket(id, body, user));
 	}
 }

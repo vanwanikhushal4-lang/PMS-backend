@@ -33,11 +33,14 @@ public class MobileAuthController {
 	private final LoginService loginService;
 	private final LoginDao loginDao;
 	private final JwtService jwtService;
+	private final MobileAuthService authService;
 
-	public MobileAuthController(LoginService loginService, LoginDao loginDao, JwtService jwtService) {
+	public MobileAuthController(LoginService loginService, LoginDao loginDao,
+			JwtService jwtService, MobileAuthService authService) {
 		this.loginService = loginService;
 		this.loginDao = loginDao;
 		this.jwtService = jwtService;
+		this.authService = authService;
 	}
 
 	@PostMapping("/login")
@@ -156,6 +159,36 @@ public class MobileAuthController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(JwtAuthInterceptor.requireUser(request));
+	}
+
+	@PostMapping("/logout")
+	public ResponseEntity<Map<String, Object>> logout(HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		loginService.setactivestatus(user.getUsername(), "Logout");
+		Map<String, Object> body = new LinkedHashMap<>();
+		body.put("status", "logged_out");
+		body.put("username", user.getUsername());
+		return noStore(HttpStatus.OK, body);
+	}
+
+	@PostMapping("/change-password")
+	public ResponseEntity<Map<String, Object>> changePassword(
+			@RequestBody MobileChangePasswordRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return noStore(HttpStatus.OK, authService.changePassword(body, user));
+	}
+
+	@PostMapping("/forgot-password/request")
+	public ResponseEntity<Map<String, Object>> requestForgotPassword(
+			@RequestBody MobileForgotPasswordRequest body) {
+		return noStore(HttpStatus.OK, authService.requestForgotPasswordOtp(body));
+	}
+
+	@PostMapping("/forgot-password/reset")
+	public ResponseEntity<Map<String, Object>> resetForgotPassword(
+			@RequestBody MobileResetPasswordRequest body) {
+		return noStore(HttpStatus.OK, authService.resetPasswordWithOtp(body));
 	}
 
 	private static List<String> parsePermissions(String rawScope) {

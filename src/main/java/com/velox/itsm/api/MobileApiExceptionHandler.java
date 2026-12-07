@@ -10,6 +10,8 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 /**
  * Ensures mobile REST endpoints return structured JSON errors instead of JSP error pages.
@@ -23,9 +25,14 @@ public class MobileApiExceptionHandler {
 	}
 
 	@ExceptionHandler({ HttpMessageNotReadableException.class, MissingServletRequestParameterException.class,
-			MethodArgumentTypeMismatchException.class })
+			MethodArgumentTypeMismatchException.class, MissingServletRequestPartException.class })
 	public ResponseEntity<Map<String, Object>> handleBadRequest(Exception ex) {
-		return error(HttpStatus.BAD_REQUEST, "invalid_request", "Invalid request parameters or JSON body");
+		return error(HttpStatus.BAD_REQUEST, "invalid_request", "Invalid request parameters or payload");
+	}
+
+	@ExceptionHandler(MaxUploadSizeExceededException.class)
+	public ResponseEntity<Map<String, Object>> handleMaxUpload(MaxUploadSizeExceededException ex) {
+		return error(HttpStatus.PAYLOAD_TOO_LARGE, "file_too_large", "Uploaded file exceeds size limit");
 	}
 
 	@ExceptionHandler(IllegalArgumentException.class)

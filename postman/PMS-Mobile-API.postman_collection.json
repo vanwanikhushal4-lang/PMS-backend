@@ -1,0 +1,1391 @@
+{
+  "info": {
+    "name": "PMS Mobile REST APIs",
+    "description": "Postman Collection v2.1 for PMS-backend mobile REST endpoints (com.velox.itsm.api). Logging in automatically saves {{token}} (or {{challengeToken}} when MFA is enabled).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "challengeToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "taskId",
+      "value": "16357",
+      "type": "string"
+    },
+    {
+      "key": "reqDocId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "udDocId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "ticketId",
+      "value": "2",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "01 - Health & Auth",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/health",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "health"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    const data = pm.response.json();",
+                  "    if (data.token) {",
+                  "        pm.collectionVariables.set('token', data.token);",
+                  "    }",
+                  "    if (data.challengeToken) {",
+                  "        pm.collectionVariables.set('challengeToken', data.challengeToken);",
+                  "    }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyCode\": \"vspl\",\n  \"username\": \"10473\",\n  \"password\": \"Velox@123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "login"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Verify MFA OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    const data = pm.response.json();",
+                  "    if (data.token) {",
+                  "        pm.collectionVariables.set('token', data.token);",
+                  "    }",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"challengeToken\": \"{{challengeToken}}\",\n  \"otp\": \"123456\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/verify-otp",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "verify-otp"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Current User (/me)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "me"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Logout",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/logout",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "logout"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Change Password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"oldPassword\": \"Velox@123\",\n  \"newPassword\": \"Velox@456\",\n  \"confirmPassword\": \"Velox@456\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/change-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "change-password"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Forgot Password - Request OTP",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyCode\": \"vspl\",\n  \"username\": \"10473\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/forgot-password/request",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "forgot-password",
+                "request"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Forgot Password - Reset With OTP",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyCode\": \"vspl\",\n  \"username\": \"10473\",\n  \"otp\": \"123456\",\n  \"newPassword\": \"Velox@456\",\n  \"confirmPassword\": \"Velox@456\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/forgot-password/reset",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "forgot-password",
+                "reset"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Dashboard & Notifications",
+      "item": [
+        {
+          "name": "Home Dashboard Summary",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/dashboard",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "dashboard"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Notifications & Outages Feed",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/notifications",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "20",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - Tasks & Date Revisions",
+      "item": [
+        {
+          "name": "Tasks Assigned To Me",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/assigned-to-me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "assigned-to-me"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Tasks Assigned By Me",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/assigned-by-me",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "assigned-by-me"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Completed Tasks",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/completed",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "completed"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Task Assign Options",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/assign-options",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "assign-options"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "Khushal",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create Task",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"customer\": \"Velox Solutions\",\n  \"productSuit\": \"SecureIT\",\n  \"productTool\": \"PMS\",\n  \"functionName\": \"DEVELOPMENT\",\n  \"module\": \"PMS Mobile app\",\n  \"subModule\": \"Auth\",\n  \"description\": \"Implement OTP verification screen\",\n  \"responsibility\": \"Developer\",\n  \"priority\": \"Medium\",\n  \"weightage\": \"5\",\n  \"assignedTo\": \"Khushal Vanwani\",\n  \"teamLeader\": \"Manish Khedekar\",\n  \"manager\": \"\",\n  \"tester\": \"\",\n  \"startDate\": \"2026-12-04\",\n  \"endDate\": \"2026-12-06\",\n  \"remark\": \"Sprint 2\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks"
+              ]
+            }
+          }
+        },
+        {
+          "name": "List Pending Date Revision Requests",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/date-requests",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "date-requests"
+              ],
+              "query": [
+                {
+                  "key": "scope",
+                  "value": "all",
+                  "description": "all | mine | review",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Task Details & Work Logs",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/{{taskId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "{{taskId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Add Task Progress / Work Log",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"note\": \"Checked API integration\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/{{taskId}}/progress",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "{{taskId}}",
+                "progress"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Complete Task",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/{{taskId}}/complete",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "{{taskId}}",
+                "complete"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Reassign Task",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"assignedTo\": \"Anusha D R\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/{{taskId}}/reassign",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "{{taskId}}",
+                "reassign"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Task Date Revision History",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/{{taskId}}/date-history",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "{{taskId}}",
+                "date-history"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Request Task Date Revision",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"startDate\": \"2026-12-05\",\n  \"endDate\": \"2026-12-10\",\n  \"reason\": \"Waiting on test data\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/{{taskId}}/date-request",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "{{taskId}}",
+                "date-request"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Approve / Reject Task Date Revision",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"approve\",\n  \"reason\": \"Approved for Sprint 2\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tasks/{{taskId}}/date-approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tasks",
+                "{{taskId}}",
+                "date-approve"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 - Projects",
+      "item": [
+        {
+          "name": "List Projects",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/projects",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "projects"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "PMS",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "List Tasks for Project",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/projects/tasks?customer=Velox%20Solutions&productSuit=SecureIT&productTool=PMS",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "projects",
+                "tasks"
+              ],
+              "query": [
+                {
+                  "key": "customer",
+                  "value": "Velox Solutions"
+                },
+                {
+                  "key": "productSuit",
+                  "value": "SecureIT"
+                },
+                {
+                  "key": "productTool",
+                  "value": "PMS"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create Project",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectName\": \"PMS Mobile App\",\n  \"customerName\": \"Velox Solutions\",\n  \"functionName\": \"DEVELOPMENT\",\n  \"responsibility\": \"Developer\",\n  \"productSuit\": \"SecureIT\",\n  \"productTool\": \"PMS\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/projects",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "projects"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 - Documents & Kickoffs",
+      "item": [
+        {
+          "name": "List Requirement Documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/requirements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "requirements"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "RD Pending For Approval",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Requirement Document Detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/requirements/{{reqDocId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "requirements",
+                "{{reqDocId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Review Requirement Document (MD / Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"approve\",\n  \"reason\": \"Required 1-255 chars when rejecting\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/requirements/{{reqDocId}}/review",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "requirements",
+                "{{reqDocId}}",
+                "review"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Upload Requirement Document Attachment",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "slot",
+                  "value": "rdUpload",
+                  "type": "text",
+                  "description": "rdUpload | maskedPO | scopeWork | rfp | other"
+                },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/requirements/{{reqDocId}}/files",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "requirements",
+                "{{reqDocId}}",
+                "files"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Download Requirement Document Attachment",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/requirements/{{reqDocId}}/files/rdUpload",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "requirements",
+                "{{reqDocId}}",
+                "files",
+                "rdUpload"
+              ]
+            }
+          }
+        },
+        {
+          "name": "List Understanding Documents",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/understandings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "understandings"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "UD Pending For Approval",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Understanding Document Detail",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/understandings/{{udDocId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "understandings",
+                "{{udDocId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Review Understanding Document (MD / Admin / Head_Projects)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"reject\",\n  \"reason\": \"Missing architecture section\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/understandings/{{udDocId}}/review",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "understandings",
+                "{{udDocId}}",
+                "review"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Upload Understanding Document Attachment",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "slot",
+                  "value": "udFile",
+                  "type": "text",
+                  "description": "udFile | otherUd | rdFile | maskedPO | scopeWork | rfp | other"
+                },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/understandings/{{udDocId}}/files",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "understandings",
+                "{{udDocId}}",
+                "files"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Download Understanding Document Attachment",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/understandings/{{udDocId}}/files/udFile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "understandings",
+                "{{udDocId}}",
+                "files",
+                "udFile"
+              ]
+            }
+          }
+        },
+        {
+          "name": "List Kickoff Meetings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/kickoffs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "kickoffs"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "Scheduled",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Schedule Kickoff Meeting",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"projectHead\": \"Kuldip Pawar\",\n  \"salesManager\": \"Pinki Vulo\",\n  \"productionManager\": \"Manish Khedekar\",\n  \"date\": \"2026-12-05 11:00\",\n  \"typesMeeting\": \"Online\",\n  \"typesOfRooms\": \"Conference\",\n  \"roomCapacity\": \"10\",\n  \"personInMeeting\": \"Khushal, Kuldip\",\n  \"poNumber\": \"PO-4\",\n  \"udNumber\": \"UD-2\",\n  \"generatedLink\": \"https://meet.example.com/kickoff\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/kickoffs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "kickoffs"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 - Helpdesk Tickets & SLA",
+      "item": [
+        {
+          "name": "List Tickets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "New",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "List Ticket Assignees & Groups",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/assignees",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "assignees"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Ticket Detail & Tracking",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Ticket SLA & Escalation",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/sla",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "sla"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create Ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"subject\": \"VPN login error\",\n  \"description\": \"Unable to connect after password reset\",\n  \"category\": \"IT Support\",\n  \"subCategory1\": \"Network\",\n  \"subCategory2\": \"VPN\",\n  \"priority\": \"High\",\n  \"severity\": \"Medium\",\n  \"branch\": \"Vashi\",\n  \"department\": \"SOFTWARE DEVELOPMENT\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Add Ticket Comment / Status",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Investigating VPN logs\",\n  \"status\": \"In Progress\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/comment",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "comment"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Assign Ticket to Engineer or Group",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"assignType\": \"Engineer\",\n  \"assignedTo\": \"10473\",\n  \"group\": \"\",\n  \"priority\": \"High\",\n  \"severity\": \"Medium\",\n  \"note\": \"Assigning to developer for investigation\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/assign",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "assign"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Resolve / Hold / WIP Ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"Resolved\",\n  \"solution\": \"Reset VPN profile and verified login\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/resolve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "resolve"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Close Ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Confirmed issue is resolved\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/close",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "close"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 - Master Dropdowns",
+      "item": [
+        {
+          "name": "PMS Form Dropdowns",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/masters/pms-options",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "masters",
+                "pms-options"
+              ],
+              "query": [
+                {
+                  "key": "productSuit",
+                  "value": "SecureIT",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Helpdesk Form Dropdowns",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/masters/helpdesk-options",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "masters",
+                "helpdesk-options"
+              ],
+              "query": [
+                {
+                  "key": "category",
+                  "value": "IT Support",
+                  "disabled": true
+                },
+                {
+                  "key": "subCategory1",
+                  "value": "Network",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

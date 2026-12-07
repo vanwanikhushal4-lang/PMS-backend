@@ -47,7 +47,10 @@ public class AppConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(jwtAuthInterceptor)
                 .addPathPatterns("/api/mobile/**")
-                .excludePathPatterns("/api/mobile/auth/login", "/api/mobile/auth/verify-otp");
+                .excludePathPatterns(
+                        "/api/mobile/auth/login",
+                        "/api/mobile/auth/verify-otp",
+                        "/api/mobile/auth/forgot-password/**");
     }
 
     @Override

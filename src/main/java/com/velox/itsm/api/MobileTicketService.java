@@ -4,8 +4,11 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 import org.hibernate.Query;
 import org.hibernate.Session;
@@ -14,7 +17,14 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.velox.itsm.model.ESCALATION_MASTER;
+import com.velox.itsm.model.ESCALATION_MATRIX;
+import com.velox.itsm.model.loginmaster;
+import com.velox.itsm.model.sla;
+import com.velox.itsm.model.sla_master;
 import com.velox.itsm.model.ticket;
+import com.velox.itsm.model.ticket_assigned;
+import com.velox.itsm.model.ticket_resolved;
 import com.velox.itsm.model.ticket_tracking;
 
 /**
@@ -103,8 +113,427 @@ public class MobileTicketService {
 		}
 
 		Map<String, Object> detail = toTicketMap(t);
+		detail.put("assignment", findAssignmentMap(tid));
+		detail.put("resolution", findResolutionMap(tid));
 		detail.put("tracking", tracking);
 		return detail;
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getAssignees(MobileUserClaims user, String search) {
+		String company = trimOrEmpty(user.getCompany());
+		String term = trimOrEmpty(search).toLowerCase(Locale.ROOT);
+
+		StringBuilder hql = new StringBuilder("FROM loginmaster WHERE 1=1 ");
+		if (!company.isEmpty()) {
+			hql.append("AND COMPANY = :company ");
+		}
+		hql.append("ORDER BY FULL_NAME ASC, USERNAME ASC");
+
+		Query query = currentSession().createQuery(hql.toString());
+		if (!company.isEmpty()) {
+			query.setParameter("company", company);
+		}
+		List<loginmaster> rows = query.list();
+
+		List<Map<String, Object>> engineers = new ArrayList<>();
+		Set<String> groups = new LinkedHashSet<>();
+
+		for (loginmaster lm : rows) {
+			String role = trimOrEmpty(lm.getROLE_TYPE());
+			if ("User".equalsIgnoreCase(role)) {
+				continue;
+			}
+			String username = trimOrEmpty(lm.getUSERNAME());
+			String fullname = nonEmptyOrDefault(lm.getFULL_NAME(), username);
+			String group = trimOrEmpty(lm.getGROUP_NAME());
+			if (!group.isEmpty() && !"NA".equalsIgnoreCase(group)) {
+				for (String part : group.split(",")) {
+					String g = part.trim();
+					if (!g.isEmpty() && !"NA".equalsIgnoreCase(g)) {
+						groups.add(g);
+					}
+				}
+			}
+			if (!term.isEmpty()) {
+				String hay = (username + " " + fullname + " " + role + " " + group).toLowerCase(Locale.ROOT);
+				if (!hay.contains(term)) {
+					continue;
+				}
+			}
+			Map<String, Object> eng = new LinkedHashMap<>();
+			eng.put("username", username);
+			eng.put("fullname", fullname);
+			eng.put("role", role);
+			eng.put("designation", nonEmptyOrDefault(lm.getDESIGNATION(), ""));
+			eng.put("email", nonEmptyOrDefault(lm.getEMAIL(), ""));
+			eng.put("group", group);
+			engineers.add(eng);
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("engineers", engineers);
+		response.put("groups", new ArrayList<>(groups));
+		return response;
+	}
+
+	public Map<String, Object> assignTicket(
+			String idOrTicketId, MobileAssignTicketRequest req, MobileUserClaims user) {
+		requireStaffRole(user, "Only support staff or coordinators can assign tickets");
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Assignment payload is required");
+		}
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		if ("Closed".equalsIgnoreCase(trimOrEmpty(t.getSTATUS()))) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "ticket_closed", "Closed tickets cannot be assigned");
+		}
+
+		String assignType = nonEmptyOrDefault(req.getAssignType(), "Engineer");
+		boolean toGroup = "Group".equalsIgnoreCase(assignType);
+		String targetEngineerKey = trimOrEmpty(req.getAssignedTo());
+		String targetGroup = trimOrEmpty(req.getGroup());
+
+		if (!toGroup && targetEngineerKey.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"assignedTo is required when assignType is Engineer");
+		}
+		if (toGroup && targetGroup.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"group is required when assignType is Group");
+		}
+
+		loginmaster engineer = null;
+		if (!toGroup) {
+			engineer = findCompanyUser(targetEngineerKey, user.getCompany());
+			if (engineer == null) {
+				throw new MobileApiException(HttpStatus.NOT_FOUND, "assignee_not_found",
+						"Target engineer was not found in your company");
+			}
+		}
+
+		String tid = resolvedTicketId(t);
+		String activityStr = LocalDateTime.now().format(ACTIVITY_FORMAT);
+		String newStatus = "New".equalsIgnoreCase(trimOrEmpty(t.getSTATUS())) ? "Assigned" : "Re-Assigned";
+
+		if (!trimOrEmpty(req.getPriority()).isEmpty()) {
+			t.setPRIORITY(req.getPriority().trim());
+		}
+		if (!trimOrEmpty(req.getSeverity()).isEmpty()) {
+			t.setSEVERITY(req.getSeverity().trim());
+		}
+		t.setSTATUS(newStatus);
+		t.setCURRENT_ACTIVITY_TIME(activityStr);
+		currentSession().update(t);
+
+		ticket_assigned ta = currentSession().get(ticket_assigned.class, tid);
+		boolean isNewAssign = ta == null;
+		if (isNewAssign) {
+			ta = new ticket_assigned();
+			ta.setT_ID(tid);
+		}
+		ta.setT_RAISE_DATE(nonEmptyOrDefault(t.getT_RAISE_TIME(), nonEmptyOrDefault(t.getT_DATE(), activityStr)));
+		ta.setT_USER_NAME(nonEmptyOrDefault(t.getT_REQUESTER(), "NA"));
+		ta.setT_USER_FULLNAME(nonEmptyOrDefault(t.getT_REQUESTER_FULLNAME(), "NA"));
+		ta.setT_COMPANY(nonEmptyOrDefault(t.getT_COMPANY(), "NA"));
+		ta.setT_BRANCH(nonEmptyOrDefault(t.getT_BRANCH(), "NA"));
+		ta.setT_DEPARTMENT(nonEmptyOrDefault(t.getT_DEPARTMENT(), "NA"));
+		ta.setT_USER_EMAIL(nonEmptyOrDefault(t.getT_MAIL(), "NA"));
+		ta.setT_USER_PHONE(nonEmptyOrDefault(t.getT_PHONE(), "NA"));
+		ta.setT_CATEGORY(nonEmptyOrDefault(t.getT_CATEGORY(), "NA"));
+		ta.setT_SUBCATEGORY1(nonEmptyOrDefault(t.getT_SUBCAT1(), "NA"));
+		ta.setT_SUBCATEGORY2(nonEmptyOrDefault(t.getT_SUBCAT2(), "NA"));
+		ta.setT_SUBJECT(nonEmptyOrDefault(t.getT_SUBJECT(), "NA"));
+		ta.setT_DESC(nonEmptyOrDefault(t.getT_DESC(), ""));
+		ta.setT_PRIORITY(nonEmptyOrDefault(t.getPRIORITY(), "Medium"));
+		ta.setT_SEVERITY(nonEmptyOrDefault(t.getSEVERITY(), "Medium"));
+		ta.setT_STATUS(newStatus);
+		ta.setT_ASSIGN_DATE(activityStr);
+		ta.setT_CURRENT_ACTIVITY_TIME(activityStr);
+		ta.setTP_NAME(user.getUsername());
+		ta.setTP_FULLNAME(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		ta.setTP_COMPANY(nonEmptyOrDefault(user.getCompany(), "NA"));
+		ta.setT_ASSIGN_TO(toGroup ? "Group" : "Engineer");
+		ta.setTP_HOLD_NOTES(nonEmptyOrDefault(req.getNote(), "Assigned via mobile"));
+
+		if (toGroup) {
+			ta.setENGINEER_NAME("NA");
+			ta.setENGINEER_FULLNAME("NA");
+			ta.setENGINEER_COMPANY(nonEmptyOrDefault(user.getCompany(), "NA"));
+			ta.setENGINEER_EMAIL("NA");
+			ta.setENGINEER_GROUP(targetGroup);
+		} else {
+			ta.setENGINEER_NAME(trimOrEmpty(engineer.getUSERNAME()));
+			ta.setENGINEER_FULLNAME(nonEmptyOrDefault(engineer.getFULL_NAME(), engineer.getUSERNAME()));
+			ta.setENGINEER_COMPANY(nonEmptyOrDefault(engineer.getCOMPANY(), nonEmptyOrDefault(user.getCompany(), "NA")));
+			ta.setENGINEER_EMAIL(nonEmptyOrDefault(engineer.getEMAIL(), "NA"));
+			ta.setENGINEER_GROUP(nonEmptyOrDefault(targetGroup, nonEmptyOrDefault(engineer.getGROUP_NAME(), "NA")));
+		}
+
+		if (isNewAssign) {
+			currentSession().save(ta);
+		} else {
+			currentSession().update(ta);
+		}
+
+		ensureSlaStarted(t, activityStr);
+
+		String targetLabel = toGroup
+				? "Group " + targetGroup
+				: nonEmptyOrDefault(engineer.getFULL_NAME(), engineer.getUSERNAME());
+		String msg = trimOrEmpty(req.getNote()).isEmpty()
+				? newStatus + " to " + targetLabel
+				: newStatus + " to " + targetLabel + ": " + trimOrEmpty(req.getNote());
+		saveTrackingEntry(t, newStatus, msg, activityStr, user);
+
+		return getTicketDetail(tid, user);
+	}
+
+	public Map<String, Object> resolveOrUpdateTicket(
+			String idOrTicketId, MobileResolveTicketRequest req, MobileUserClaims user) {
+		requireStaffRole(user, "Only support staff or coordinators can resolve or update ticket status");
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Resolution payload is required");
+		}
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		if ("Closed".equalsIgnoreCase(trimOrEmpty(t.getSTATUS()))) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "ticket_closed", "Closed tickets cannot be modified");
+		}
+
+		String requestedStatus = trimOrEmpty(req.getStatus());
+		String effectiveStatus = requestedStatus.isEmpty() ? "Resolved" : requestedStatus;
+		String normalizedLower = effectiveStatus.toLowerCase(Locale.ROOT);
+		if (!"resolved".equals(normalizedLower)
+				&& !"hold".equals(normalizedLower)
+				&& !"work in progress".equals(normalizedLower)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"status must be 'Resolved', 'Hold', or 'Work In Progress'");
+		}
+		if ("resolved".equals(normalizedLower)) {
+			effectiveStatus = "Resolved";
+		} else if ("hold".equals(normalizedLower)) {
+			effectiveStatus = "Hold";
+		} else {
+			effectiveStatus = "Work In Progress";
+		}
+
+		String solution = trimOrEmpty(req.getSolution());
+		if (("Resolved".equals(effectiveStatus) || "Hold".equals(effectiveStatus)) && solution.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"solution/note is required when marking a ticket Resolved or Hold");
+		}
+
+		String tid = resolvedTicketId(t);
+		String activityStr = LocalDateTime.now().format(ACTIVITY_FORMAT);
+
+		t.setSTATUS(effectiveStatus);
+		t.setCURRENT_ACTIVITY_TIME(activityStr);
+		currentSession().update(t);
+
+		ticket_assigned ta = currentSession().get(ticket_assigned.class, tid);
+		if (ta != null) {
+			ta.setT_STATUS(effectiveStatus);
+			ta.setT_CURRENT_ACTIVITY_TIME(activityStr);
+			if (!solution.isEmpty()) {
+				ta.setTP_HOLD_NOTES(solution);
+			}
+			currentSession().update(ta);
+		}
+
+		if ("Resolved".equals(effectiveStatus)) {
+			ticket_resolved tr = currentSession().get(ticket_resolved.class, tid);
+			boolean isNewResolved = tr == null;
+			if (isNewResolved) {
+				tr = new ticket_resolved();
+				tr.setT_ID(tid);
+			}
+			tr.setRAISE_DATE(nonEmptyOrDefault(t.getT_RAISE_TIME(), nonEmptyOrDefault(t.getT_DATE(), activityStr)));
+			tr.setASSIGN_DATE(ta == null ? activityStr : nonEmptyOrDefault(ta.getT_ASSIGN_DATE(), activityStr));
+			tr.setCURRENT_ACTIVITY_TIME(activityStr);
+			tr.setRESOLVED_DATE(activityStr);
+			tr.setT_RESOLVED_TIME(activityStr);
+			tr.setT_USER_NAME(nonEmptyOrDefault(t.getT_REQUESTER(), "NA"));
+			tr.setT_USER_EMAIL(nonEmptyOrDefault(t.getT_MAIL(), "NA"));
+			tr.setT_USER_PHONE(nonEmptyOrDefault(t.getT_PHONE(), "NA"));
+			tr.setT_USER_COMPANY(nonEmptyOrDefault(t.getT_COMPANY(), "NA"));
+			tr.setT_USER_BRANCH(nonEmptyOrDefault(t.getT_BRANCH(), "NA"));
+			tr.setT_CATEGORY(nonEmptyOrDefault(t.getT_CATEGORY(), "NA"));
+			tr.setT_SUBCATEGORY1(nonEmptyOrDefault(t.getT_SUBCAT1(), "NA"));
+			tr.setT_SUBCATEGORY2(nonEmptyOrDefault(t.getT_SUBCAT2(), "NA"));
+			tr.setT_SUBJECT(nonEmptyOrDefault(t.getT_SUBJECT(), "NA"));
+			tr.setT_DESC(nonEmptyOrDefault(t.getT_DESC(), ""));
+			tr.setT_PRIORITY(nonEmptyOrDefault(t.getPRIORITY(), "Medium"));
+			tr.setT_SEVERITY(nonEmptyOrDefault(t.getSEVERITY(), "Medium"));
+			tr.setT_STATUS("Resolved");
+			tr.setTP_NAME(ta == null ? "NA" : nonEmptyOrDefault(ta.getTP_NAME(), "NA"));
+			tr.setA_ENGINEER_NAME(ta == null ? user.getUsername() : nonEmptyOrDefault(ta.getENGINEER_NAME(), user.getUsername()));
+			tr.setASSIGNED_ENGINEER_FULLNAME(ta == null ? nonEmptyOrDefault(user.getFullname(), user.getUsername())
+					: nonEmptyOrDefault(ta.getENGINEER_FULLNAME(), user.getUsername()));
+			tr.setRESOLVED_ENGINEER_NAME(user.getUsername());
+			tr.setRESOLVED_ENGINEER_FULLNAME(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+			tr.setRESOLVED_ENGINEER_COMPANY(nonEmptyOrDefault(user.getCompany(), "NA"));
+			tr.setSOLUTION(solution);
+			tr.setCLOSEDBY("NA");
+			if (isNewResolved) {
+				currentSession().save(tr);
+			} else {
+				currentSession().update(tr);
+			}
+		}
+
+		updateSlaOnStatusChange(tid, effectiveStatus, activityStr);
+		String trackMsg = solution.isEmpty() ? "Status updated to " + effectiveStatus : effectiveStatus + ": " + solution;
+		saveTrackingEntry(t, effectiveStatus, trackMsg, activityStr, user);
+
+		return getTicketDetail(tid, user);
+	}
+
+	public Map<String, Object> closeTicket(
+			String idOrTicketId, MobileCloseTicketRequest req, MobileUserClaims user) {
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		boolean isRequester = trimOrEmpty(user.getUsername()).equalsIgnoreCase(trimOrEmpty(t.getT_REQUESTER()));
+		if ("User".equalsIgnoreCase(trimOrEmpty(user.getRole())) && !isRequester) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"You are not authorized to close this ticket");
+		}
+		if ("Closed".equalsIgnoreCase(trimOrEmpty(t.getSTATUS()))) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "ticket_closed", "Ticket is already closed");
+		}
+
+		String reason = req == null || trimOrEmpty(req.getReason()).isEmpty()
+				? "Closed via mobile"
+				: trimOrEmpty(req.getReason());
+		String tid = resolvedTicketId(t);
+		String activityStr = LocalDateTime.now().format(ACTIVITY_FORMAT);
+
+		t.setSTATUS("Closed");
+		t.setCLOSE_NOTES(reason);
+		t.setT_CLOSEBY(user.getUsername());
+		t.setT_CLOSEBY_FULLNAME(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		t.setT_CLOSEBY_COMPANY(nonEmptyOrDefault(user.getCompany(), "NA"));
+		t.setT_CLOSEDATE(activityStr);
+		t.setCURRENT_ACTIVITY_TIME(activityStr);
+		currentSession().update(t);
+
+		ticket_assigned ta = currentSession().get(ticket_assigned.class, tid);
+		if (ta != null) {
+			ta.setT_STATUS("Closed");
+			ta.setT_CLOSEBY(user.getUsername());
+			ta.setT_CLOSEBY_FULLNAME(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+			ta.setT_CLOSEBY_COMPANY(nonEmptyOrDefault(user.getCompany(), "NA"));
+			ta.setT_CLOSEDATE(activityStr);
+			ta.setT_CURRENT_ACTIVITY_TIME(activityStr);
+			currentSession().update(ta);
+		}
+
+		ticket_resolved tr = currentSession().get(ticket_resolved.class, tid);
+		if (tr != null) {
+			tr.setT_STATUS("Closed");
+			tr.setCLOSEDBY(user.getUsername());
+			tr.setCLOSEDBY_COMPANY(nonEmptyOrDefault(user.getCompany(), "NA"));
+			tr.setCLOSED_DATE(activityStr);
+			tr.setCURRENT_ACTIVITY_TIME(activityStr);
+			currentSession().update(tr);
+		}
+
+		updateSlaOnStatusChange(tid, "Closed", activityStr);
+		saveTrackingEntry(t, "Closed", "Ticket closed: " + reason, activityStr, user);
+
+		return getTicketDetail(tid, user);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getTicketSlaAndEscalation(String idOrTicketId, MobileUserClaims user) {
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		String tid = resolvedTicketId(t);
+		String company = trimOrEmpty(t.getT_COMPANY());
+		String priority = trimOrEmpty(t.getPRIORITY());
+		String severity = trimOrEmpty(t.getSEVERITY());
+		String category = trimOrEmpty(t.getT_CATEGORY());
+
+		sla slaRow = currentSession().get(sla.class, tid);
+		Map<String, Object> slaMap = null;
+		if (slaRow != null) {
+			slaMap = new LinkedHashMap<>();
+			slaMap.put("ticketId", slaRow.getTICKET_ID());
+			slaMap.put("priority", nonEmptyOrDefault(slaRow.getPRIORITY(), "NA"));
+			slaMap.put("severity", nonEmptyOrDefault(slaRow.getSEVERITY(), "NA"));
+			slaMap.put("ticketStatus", nonEmptyOrDefault(slaRow.getTICKET_STATUS(), "NA"));
+			slaMap.put("slaStatus", nonEmptyOrDefault(slaRow.getSLA_STATUS(), "NA"));
+			slaMap.put("slaTime", nonEmptyOrDefault(slaRow.getSLA_TIME(), ""));
+			slaMap.put("slaTarget", nonEmptyOrDefault(slaRow.getSLA_TARGET(), ""));
+			slaMap.put("startDate", nonEmptyOrDefault(slaRow.getSTART_DATE(), ""));
+			slaMap.put("stopDate", nonEmptyOrDefault(slaRow.getSTOP_DATE(), ""));
+			slaMap.put("elapsedTime", nonEmptyOrDefault(slaRow.getELAPSED_TIME(), ""));
+			slaMap.put("holdDuration", nonEmptyOrDefault(slaRow.getHOLD_DURATION(), ""));
+			slaMap.put("actualWorkingTime", nonEmptyOrDefault(slaRow.getActual_Working_Time(), ""));
+		}
+
+		sla_master slaRule = findSlaMaster(company, priority, severity);
+		Map<String, Object> slaRuleMap = null;
+		if (slaRule != null) {
+			slaRuleMap = new LinkedHashMap<>();
+			slaRuleMap.put("company", nonEmptyOrDefault(slaRule.getCOMPANY(), "NA"));
+			slaRuleMap.put("priority", nonEmptyOrDefault(slaRule.getPRIORITY_NAME(), "NA"));
+			slaRuleMap.put("severity", nonEmptyOrDefault(slaRule.getSEVERITY_NAME(), "NA"));
+			slaRuleMap.put("days", slaRule.getDAYS());
+			slaRuleMap.put("hours", slaRule.getHOURS());
+			slaRuleMap.put("minutes", slaRule.getMINUTES());
+			slaRuleMap.put("seconds", slaRule.getSECONDS());
+			slaRuleMap.put("targetDuration", nonEmptyOrDefault(slaRule.getSLA_TARGET_DURATION(), ""));
+		}
+
+		List<Map<String, Object>> escalations = new ArrayList<>();
+		Query escQ = currentSession().createQuery(
+				"FROM ESCALATION_MASTER WHERE COMPANY_NAME = :company AND CATEGORY = :category");
+		escQ.setParameter("company", company);
+		escQ.setParameter("category", category);
+		for (ESCALATION_MASTER em : (List<ESCALATION_MASTER>) escQ.list()) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("source", "ESCALATION_MASTER");
+			item.put("branch", nonEmptyOrDefault(em.getBRANCH_NAME(), "ALL"));
+			item.put("category", nonEmptyOrDefault(em.getCATEGORY(), "ALL"));
+			item.put("ownerName", nonEmptyOrDefault(em.getOWN_NAME(), "NA"));
+			item.put("ownerEmail", nonEmptyOrDefault(em.getOWN_EMAIL(), ""));
+			item.put("level1Name", nonEmptyOrDefault(em.getES1_NAME(), ""));
+			item.put("level1Email", nonEmptyOrDefault(em.getES1_EMAIL(), ""));
+			item.put("level2Name", nonEmptyOrDefault(em.getES2_NAME(), ""));
+			item.put("level2Email", nonEmptyOrDefault(em.getES2_EMAIL(), ""));
+			item.put("level3Name", nonEmptyOrDefault(em.getES3_NAME(), ""));
+			item.put("level3Email", nonEmptyOrDefault(em.getES3_EMAIL(), ""));
+			escalations.add(item);
+		}
+
+		Query matQ = currentSession().createQuery(
+				"FROM ESCALATION_MATRIX WHERE COMPANY_NAME = :company AND CATEGORY = :category");
+		matQ.setParameter("company", company);
+		matQ.setParameter("category", category);
+		for (ESCALATION_MATRIX mx : (List<ESCALATION_MATRIX>) matQ.list()) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("source", "ESCALATION_MATRIX");
+			item.put("branch", nonEmptyOrDefault(mx.getBRANCH_NAME(), "ALL"));
+			item.put("priority", nonEmptyOrDefault(mx.getPRIORITY(), "ALL"));
+			item.put("category", nonEmptyOrDefault(mx.getCATEGORY(), "ALL"));
+			item.put("ownerName", nonEmptyOrDefault(mx.getOWN_NAME(), "NA"));
+			item.put("ownerEmail", nonEmptyOrDefault(mx.getOWN_EMAIL(), ""));
+			item.put("level1Name", nonEmptyOrDefault(mx.getES1_NAME(), ""));
+			item.put("level1Email", nonEmptyOrDefault(mx.getES1_EMAIL(), ""));
+			item.put("level2Name", nonEmptyOrDefault(mx.getES2_NAME(), ""));
+			item.put("level2Email", nonEmptyOrDefault(mx.getES2_EMAIL(), ""));
+			item.put("level3Name", nonEmptyOrDefault(mx.getES3_NAME(), ""));
+			item.put("level3Email", nonEmptyOrDefault(mx.getES3_EMAIL(), ""));
+			escalations.add(item);
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("ticket", toTicketMap(t));
+		response.put("assignment", findAssignmentMap(tid));
+		response.put("resolution", findResolutionMap(tid));
+		response.put("sla", slaMap);
+		response.put("slaPolicy", slaRuleMap);
+		response.put("escalations", escalations);
+		return response;
 	}
 
 	public Map<String, Object> createTicket(MobileCreateTicketRequest req, MobileUserClaims user) {
@@ -248,6 +677,126 @@ public class MobileTicketService {
 					"You do not have access to this ticket");
 		}
 		return found;
+	}
+
+	private static void requireStaffRole(MobileUserClaims user, String message) {
+		if ("User".equalsIgnoreCase(trimOrEmpty(user.getRole()))) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", message);
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private loginmaster findCompanyUser(String key, String company) {
+		String trimmedKey = trimOrEmpty(key);
+		StringBuilder hql = new StringBuilder(
+				"FROM loginmaster WHERE (LOWER(USERNAME) = :k OR LOWER(FULL_NAME) = :k) ");
+		if (!trimOrEmpty(company).isEmpty()) {
+			hql.append("AND COMPANY = :company ");
+		}
+		Query q = currentSession().createQuery(hql.toString());
+		q.setParameter("k", trimmedKey.toLowerCase(Locale.ROOT));
+		if (!trimOrEmpty(company).isEmpty()) {
+			q.setParameter("company", company.trim());
+		}
+		q.setMaxResults(1);
+		List<loginmaster> rows = q.list();
+		return rows.isEmpty() ? null : rows.get(0);
+	}
+
+	private Map<String, Object> findAssignmentMap(String tid) {
+		ticket_assigned ta = currentSession().get(ticket_assigned.class, tid);
+		if (ta == null) {
+			return null;
+		}
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("ticketId", ta.getT_ID());
+		map.put("assignToType", nonEmptyOrDefault(ta.getT_ASSIGN_TO(), "Engineer"));
+		map.put("engineerUsername", nonEmptyOrDefault(ta.getENGINEER_NAME(), "NA"));
+		map.put("engineerName", nonEmptyOrDefault(ta.getENGINEER_FULLNAME(), "NA"));
+		map.put("engineerGroup", nonEmptyOrDefault(ta.getENGINEER_GROUP(), "NA"));
+		map.put("engineerCompany", nonEmptyOrDefault(ta.getENGINEER_COMPANY(), "NA"));
+		map.put("assignedBy", nonEmptyOrDefault(ta.getTP_FULLNAME(), nonEmptyOrDefault(ta.getTP_NAME(), "NA")));
+		map.put("assignDate", nonEmptyOrDefault(ta.getT_ASSIGN_DATE(), "NA"));
+		map.put("status", nonEmptyOrDefault(ta.getT_STATUS(), "NA"));
+		map.put("notes", nonEmptyOrDefault(ta.getTP_HOLD_NOTES(), ""));
+		return map;
+	}
+
+	private Map<String, Object> findResolutionMap(String tid) {
+		ticket_resolved tr = currentSession().get(ticket_resolved.class, tid);
+		if (tr == null) {
+			return null;
+		}
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("ticketId", tr.getT_ID());
+		map.put("status", nonEmptyOrDefault(tr.getT_STATUS(), "NA"));
+		map.put("solution", nonEmptyOrDefault(tr.getSOLUTION(), ""));
+		map.put("resolvedBy", nonEmptyOrDefault(tr.getRESOLVED_ENGINEER_FULLNAME(),
+				nonEmptyOrDefault(tr.getRESOLVED_ENGINEER_NAME(), "NA")));
+		map.put("resolvedDate", nonEmptyOrDefault(tr.getRESOLVED_DATE(), "NA"));
+		map.put("closedBy", nonEmptyOrDefault(tr.getCLOSEDBY(), "NA"));
+		map.put("closedDate", nonEmptyOrDefault(tr.getCLOSED_DATE(), "NA"));
+		return map;
+	}
+
+	@SuppressWarnings("unchecked")
+	private sla_master findSlaMaster(String company, String priority, String severity) {
+		Query q = currentSession().createQuery(
+				"FROM sla_master WHERE COMPANY = :company AND PRIORITY_NAME = :priority AND SEVERITY_NAME = :severity");
+		q.setParameter("company", trimOrEmpty(company));
+		q.setParameter("priority", trimOrEmpty(priority));
+		q.setParameter("severity", trimOrEmpty(severity));
+		q.setMaxResults(1);
+		List<sla_master> rows = q.list();
+		return rows.isEmpty() ? null : rows.get(0);
+	}
+
+	private void ensureSlaStarted(ticket t, String nowStr) {
+		String tid = resolvedTicketId(t);
+		sla existing = currentSession().get(sla.class, tid);
+		sla_master rule = findSlaMaster(t.getT_COMPANY(), t.getPRIORITY(), t.getSEVERITY());
+		if (existing == null) {
+			sla s = new sla();
+			s.setTICKET_ID(tid);
+			s.setPRIORITY(nonEmptyOrDefault(t.getPRIORITY(), "Medium"));
+			s.setSEVERITY(nonEmptyOrDefault(t.getSEVERITY(), "Medium"));
+			s.setTICKET_STATUS(nonEmptyOrDefault(t.getSTATUS(), "Assigned"));
+			s.setSTART_DATE(nowStr);
+			s.setSLA_STATUS("In Progress");
+			if (rule != null) {
+				s.setSLA_TIME(rule.getDAYS() + "d " + rule.getHOURS() + "h " + rule.getMINUTES() + "m");
+				s.setSLA_TARGET(nonEmptyOrDefault(rule.getSLA_TARGET_DURATION(), ""));
+			}
+			currentSession().save(s);
+		} else {
+			existing.setPRIORITY(nonEmptyOrDefault(t.getPRIORITY(), existing.getPRIORITY()));
+			existing.setSEVERITY(nonEmptyOrDefault(t.getSEVERITY(), existing.getSEVERITY()));
+			existing.setTICKET_STATUS(nonEmptyOrDefault(t.getSTATUS(), existing.getTICKET_STATUS()));
+			currentSession().update(existing);
+		}
+	}
+
+	private void updateSlaOnStatusChange(String tid, String newStatus, String nowStr) {
+		sla s = currentSession().get(sla.class, tid);
+		if (s == null) {
+			return;
+		}
+		s.setTICKET_STATUS(newStatus);
+		if ("Resolved".equalsIgnoreCase(newStatus) || "Closed".equalsIgnoreCase(newStatus)) {
+			s.setSTOP_DATE(nowStr);
+			if (trimOrEmpty(s.getSLA_STATUS()).isEmpty() || "In Progress".equalsIgnoreCase(s.getSLA_STATUS())) {
+				s.setSLA_STATUS("Achieved");
+			}
+		} else if ("Hold".equalsIgnoreCase(newStatus)) {
+			s.setHOLD_START_DATE(nowStr);
+			s.setSLA_STATUS("On Hold");
+		} else if ("Work In Progress".equalsIgnoreCase(newStatus)) {
+			if (!trimOrEmpty(s.getHOLD_START_DATE()).isEmpty() && trimOrEmpty(s.getHOLD_END_DATE()).isEmpty()) {
+				s.setHOLD_END_DATE(nowStr);
+			}
+			s.setSLA_STATUS("In Progress");
+		}
+		currentSession().update(s);
 	}
 
 	private Session currentSession() {

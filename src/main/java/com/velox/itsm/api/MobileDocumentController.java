@@ -5,8 +5,11 @@ import java.util.Map;
 
 import javax.servlet.http.HttpServletRequest;
 
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -15,6 +18,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * JWT-protected REST endpoints for Requirement Documents, Understanding Documents, and Kickoff Meetings.
@@ -54,6 +58,25 @@ public class MobileDocumentController {
 		return noStore(documentService.reviewRequirement(id, body, user));
 	}
 
+	@PostMapping("/requirements/{id}/files")
+	public ResponseEntity<Map<String, Object>> uploadRequirementFile(
+			@PathVariable("id") int id,
+			@RequestParam(value = "slot", defaultValue = "rdUpload") String slot,
+			@RequestParam("file") MultipartFile file,
+			HttpServletRequest request) {
+		JwtAuthInterceptor.requireUser(request);
+		return noStore(documentService.uploadRequirementFile(id, slot, file));
+	}
+
+	@GetMapping("/requirements/{id}/files/{slot}")
+	public ResponseEntity<InputStreamResource> downloadRequirementFile(
+			@PathVariable("id") int id,
+			@PathVariable("slot") String slot,
+			HttpServletRequest request) {
+		JwtAuthInterceptor.requireUser(request);
+		return fileResponse(documentService.downloadRequirementFile(id, slot));
+	}
+
 	@GetMapping("/understandings")
 	public ResponseEntity<List<Map<String, Object>>> listUnderstandings(
 			@RequestParam(value = "status", required = false) String status,
@@ -79,6 +102,25 @@ public class MobileDocumentController {
 		return noStore(documentService.reviewUnderstanding(id, body, user));
 	}
 
+	@PostMapping("/understandings/{id}/files")
+	public ResponseEntity<Map<String, Object>> uploadUnderstandingFile(
+			@PathVariable("id") int id,
+			@RequestParam(value = "slot", defaultValue = "udFile") String slot,
+			@RequestParam("file") MultipartFile file,
+			HttpServletRequest request) {
+		JwtAuthInterceptor.requireUser(request);
+		return noStore(documentService.uploadUnderstandingFile(id, slot, file));
+	}
+
+	@GetMapping("/understandings/{id}/files/{slot}")
+	public ResponseEntity<InputStreamResource> downloadUnderstandingFile(
+			@PathVariable("id") int id,
+			@PathVariable("slot") String slot,
+			HttpServletRequest request) {
+		JwtAuthInterceptor.requireUser(request);
+		return fileResponse(documentService.downloadUnderstandingFile(id, slot));
+	}
+
 	@GetMapping("/kickoffs")
 	public ResponseEntity<List<Map<String, Object>>> listKickoffs(
 			@RequestParam(value = "status", required = false) String status,
@@ -95,6 +137,17 @@ public class MobileDocumentController {
 		return ResponseEntity.status(HttpStatus.CREATED)
 				.cacheControl(CacheControl.noStore())
 				.body(documentService.scheduleKickoff(body, user));
+	}
+
+	private static ResponseEntity<InputStreamResource> fileResponse(
+			MobileDocumentService.MobileFileResource fileResource) {
+		String safeName = fileResource.getFilename().replace("\"", "_");
+		return ResponseEntity.ok()
+				.header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + safeName + "\"")
+				.cacheControl(CacheControl.noStore())
+				.contentLength(fileResource.getContentLength())
+				.contentType(MediaType.APPLICATION_OCTET_STREAM)
+				.body(fileResource.getResource());
 	}
 
 	private static <T> ResponseEntity<T> noStore(T body) {

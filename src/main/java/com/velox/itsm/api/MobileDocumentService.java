@@ -1,5 +1,10 @@
 package com.velox.itsm.api;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -11,9 +16,12 @@ import java.util.Map;
 import org.hibernate.Query;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.velox.itsm.model.ProjectKickOfMeeting;
 import com.velox.itsm.model.UnderstandingDoc;
@@ -29,9 +37,13 @@ public class MobileDocumentService {
 	private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd-MM-yyyy");
 
 	private final SessionFactory sessionFactory;
+	private final Path uploadRoot;
 
-	public MobileDocumentService(SessionFactory sessionFactory) {
+	public MobileDocumentService(
+			SessionFactory sessionFactory,
+			@Value("${mobile.upload-dir:C:/SCM}") String uploadDir) {
 		this.sessionFactory = sessionFactory;
+		this.uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
 	}
 
 	@Transactional(readOnly = true)
@@ -208,6 +220,217 @@ public class MobileDocumentService {
 		kom.setStatus("Scheduled");
 		currentSession().save(kom);
 		return toKickoffMap(kom);
+	}
+
+	public Map<String, Object> uploadRequirementFile(int id, String slot, MultipartFile file) {
+		requirementDocument rd = currentSession().get(requirementDocument.class, id);
+		if (rd == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
+					"Requirement document not found");
+		}
+		String normalizedSlot = normalizeSlot(slot, "rdUpload");
+		String storedFilename = saveUploadedFile(file, "rd-" + id);
+		switch (normalizedSlot) {
+			case "rdupload":
+				rd.setRdUpload(storedFilename);
+				break;
+			case "maskedpo":
+				rd.setMaskedPOfile(storedFilename);
+				break;
+			case "scopework":
+				rd.setScopeWork_File(storedFilename);
+				break;
+			case "rfp":
+				rd.setRFP_File(storedFilename);
+				break;
+			case "other":
+				rd.setOther_File(storedFilename);
+				break;
+			default:
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_slot",
+						"slot must be one of: rdUpload, maskedPO, scopeWork, rfp, other");
+		}
+		currentSession().update(rd);
+		return toRequirementMap(rd);
+	}
+
+	@Transactional(readOnly = true)
+	public MobileFileResource downloadRequirementFile(int id, String slot) {
+		requirementDocument rd = currentSession().get(requirementDocument.class, id);
+		if (rd == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
+					"Requirement document not found");
+		}
+		String storedName;
+		switch (normalizeSlot(slot, "rdUpload")) {
+			case "rdupload":
+				storedName = rd.getRdUpload();
+				break;
+			case "maskedpo":
+				storedName = rd.getMaskedPOfile();
+				break;
+			case "scopework":
+				storedName = rd.getScopeWork_File();
+				break;
+			case "rfp":
+				storedName = rd.getRFP_File();
+				break;
+			case "other":
+				storedName = rd.getOther_File();
+				break;
+			default:
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_slot",
+						"slot must be one of: rdUpload, maskedPO, scopeWork, rfp, other");
+		}
+		return openStoredFile(storedName);
+	}
+
+	public Map<String, Object> uploadUnderstandingFile(int id, String slot, MultipartFile file) {
+		UnderstandingDoc ud = currentSession().get(UnderstandingDoc.class, id);
+		if (ud == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
+					"Understanding document not found");
+		}
+		String normalizedSlot = normalizeSlot(slot, "udFile");
+		String storedFilename = saveUploadedFile(file, "ud-" + id);
+		switch (normalizedSlot) {
+			case "udfile":
+				ud.setUdFile(storedFilename);
+				break;
+			case "otherud":
+				ud.setOther_UDFile(storedFilename);
+				break;
+			case "rdfile":
+				ud.setRdFile(storedFilename);
+				break;
+			case "maskedpo":
+				ud.setMaskedPOFile(storedFilename);
+				break;
+			case "scopework":
+				ud.setScopeWork_File(storedFilename);
+				break;
+			case "rfp":
+				ud.setRFP_File(storedFilename);
+				break;
+			case "other":
+				ud.setOther_File(storedFilename);
+				break;
+			default:
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_slot",
+						"slot must be one of: udFile, otherUd, rdFile, maskedPO, scopeWork, rfp, other");
+		}
+		currentSession().update(ud);
+		return toUnderstandingMap(ud);
+	}
+
+	@Transactional(readOnly = true)
+	public MobileFileResource downloadUnderstandingFile(int id, String slot) {
+		UnderstandingDoc ud = currentSession().get(UnderstandingDoc.class, id);
+		if (ud == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
+					"Understanding document not found");
+		}
+		String storedName;
+		switch (normalizeSlot(slot, "udFile")) {
+			case "udfile":
+				storedName = ud.getUdFile();
+				break;
+			case "otherud":
+				storedName = ud.getOther_UDFile();
+				break;
+			case "rdfile":
+				storedName = ud.getRdFile();
+				break;
+			case "maskedpo":
+				storedName = ud.getMaskedPOFile();
+				break;
+			case "scopework":
+				storedName = ud.getScopeWork_File();
+				break;
+			case "rfp":
+				storedName = ud.getRFP_File();
+				break;
+			case "other":
+				storedName = ud.getOther_File();
+				break;
+			default:
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_slot",
+						"slot must be one of: udFile, otherUd, rdFile, maskedPO, scopeWork, rfp, other");
+		}
+		return openStoredFile(storedName);
+	}
+
+	private String saveUploadedFile(MultipartFile file, String prefix) {
+		if (file == null || file.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_file", "A non-empty file is required");
+		}
+		String original = trimOrEmpty(file.getOriginalFilename());
+		String baseLeaf = Paths.get(original.isEmpty() ? "attachment.bin" : original).getFileName().toString();
+		String sanitized = baseLeaf.replaceAll("[^A-Za-z0-9._-]", "_");
+		String finalName = prefix + "_" + sanitized;
+		try {
+			Files.createDirectories(uploadRoot);
+			Path destination = uploadRoot.resolve(finalName).normalize();
+			if (!destination.startsWith(uploadRoot)) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_filename", "Invalid file name");
+			}
+			Files.copy(file.getInputStream(), destination, StandardCopyOption.REPLACE_EXISTING);
+			return finalName;
+		} catch (IOException ex) {
+			throw new MobileApiException(HttpStatus.INTERNAL_SERVER_ERROR, "file_save_error",
+					"Failed to save uploaded attachment");
+		}
+	}
+
+	private MobileFileResource openStoredFile(String storedName) {
+		String cleanName = trimOrEmpty(storedName);
+		if (cleanName.isEmpty() || "NA".equalsIgnoreCase(cleanName)) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "file_not_found",
+					"No attachment is stored for this slot");
+		}
+		String leaf = Paths.get(cleanName).getFileName().toString();
+		Path resolved = uploadRoot.resolve(leaf).normalize();
+		if (!resolved.startsWith(uploadRoot) || !Files.exists(resolved) || !Files.isRegularFile(resolved)) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "file_not_found",
+					"Attachment file not found on server storage");
+		}
+		try {
+			long length = Files.size(resolved);
+			InputStreamResource resource = new InputStreamResource(Files.newInputStream(resolved));
+			return new MobileFileResource(resolved.getFileName().toString(), length, resource);
+		} catch (IOException ex) {
+			throw new MobileApiException(HttpStatus.INTERNAL_SERVER_ERROR, "file_read_error",
+					"Failed to read attachment file");
+		}
+	}
+
+	private static String normalizeSlot(String slot, String fallback) {
+		String s = trimOrEmpty(slot);
+		return (s.isEmpty() ? fallback : s).toLowerCase(Locale.ROOT);
+	}
+
+	public static final class MobileFileResource {
+		private final String filename;
+		private final long contentLength;
+		private final InputStreamResource resource;
+
+		public MobileFileResource(String filename, long contentLength, InputStreamResource resource) {
+			this.filename = filename;
+			this.contentLength = contentLength;
+			this.resource = resource;
+		}
+
+		public String getFilename() {
+			return filename;
+		}
+
+		public long getContentLength() {
+			return contentLength;
+		}
+
+		public InputStreamResource getResource() {
+			return resource;
+		}
 	}
 
 	private Session currentSession() {
