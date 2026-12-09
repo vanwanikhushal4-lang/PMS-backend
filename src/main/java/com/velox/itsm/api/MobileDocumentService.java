@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -24,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import com.velox.itsm.model.ProjectKickOfMeeting;
+import com.velox.itsm.model.PurchaseOrder;
 import com.velox.itsm.model.UnderstandingDoc;
 import com.velox.itsm.model.requirementDocument;
 
@@ -35,6 +37,7 @@ import com.velox.itsm.model.requirementDocument;
 public class MobileDocumentService {
 
 	private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("dd-MM-yyyy");
+	private static final DateTimeFormatter DOC_DATETIME_FORMAT = DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm");
 
 	private final SessionFactory sessionFactory;
 	private final Path uploadRoot;
@@ -78,26 +81,91 @@ public class MobileDocumentService {
 		return toRequirementMap(rd);
 	}
 
+	public Map<String, Object> createRequirement(
+			MobileCreateRequirementRequest req, MobileUserClaims user) {
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"Requirement document payload is required");
+		}
+		String poNumber = trimOrEmpty(req.getPoNumber());
+		String productSuit = trimOrEmpty(req.getProductSuit());
+		String securityTool = trimOrEmpty(req.getSecurityTool());
+		if (poNumber.isEmpty() || productSuit.isEmpty() || securityTool.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"poNumber, productSuit, and securityTool are required");
+		}
+
+		Integer maxId = (Integer) currentSession()
+				.createQuery("SELECT MAX(SR_NO) FROM requirementDocument")
+				.uniqueResult();
+		int nextId = maxId == null ? 1 : maxId + 1;
+
+		requirementDocument rd = new requirementDocument();
+		rd.setSR_NO(nextId);
+		rd.setRd_id("RD-" + nextId);
+		rd.setPOnumber(poNumber);
+		rd.setProductSuitName(productSuit);
+		rd.setSecurityTool(securityTool);
+		rd.setProductManager(nonEmptyOrDefault(req.getProductManager(),
+				nonEmptyOrDefault(user.getFullname(), user.getUsername())));
+		rd.setFunctionName(nonEmptyOrDefault(req.getFunctionName(), "DEVELOPMENT"));
+		rd.setUserName(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		rd.setUserId(user.getUsername());
+		rd.setDesignation(nonEmptyOrDefault(req.getDesignation(),
+				nonEmptyOrDefault(user.getDesignation(), "NA")));
+		rd.setDescription(nonEmptyOrDefault(req.getDescription(), "NA"));
+		rd.setRdNote(trimOrEmpty(req.getNote()));
+		rd.setRDStatus("RD Pending For Approval");
+		rd.setDate(LocalDateTime.now().format(DOC_DATETIME_FORMAT));
+
+		PurchaseOrder po = findPurchaseOrderByVlxId(poNumber);
+		if (po != null) {
+			if (!trimOrEmpty(po.getMassPOFile()).isEmpty()) {
+				rd.setMaskedPOfile(po.getMassPOFile().trim());
+			}
+			po.setKOM_Status("RD Submitted");
+			currentSession().update(po);
+		}
+
+		currentSession().save(rd);
+		return toRequirementMap(rd);
+	}
+
 	public Map<String, Object> reviewRequirement(
 			int id, MobileDocumentReviewRequest req, MobileUserClaims user) {
-		requireDocReviewer(user, true);
+		requireDocReviewer(user);
 		requirementDocument rd = currentSession().get(requirementDocument.class, id);
 		if (rd == null) {
 			throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
 					"Requirement document not found");
 		}
-		String currentStatus = trimOrEmpty(rd.getRDStatus());
-		if (!"RD Pending For Approval".equalsIgnoreCase(currentStatus)) {
-			throw new MobileApiException(HttpStatus.CONFLICT, "invalid_document_state",
-					"Requirement document is not pending approval");
-		}
 		String decision = parseDecision(req);
-		if ("approve".equals(decision)) {
-			rd.setRDStatus("RD Approved");
+		boolean siStage = isSiStageReview(user, req);
+		String currentStatus = trimOrEmpty(rd.getRDStatus());
+
+		if (siStage) {
+			if (!"RD Pending For Approval".equalsIgnoreCase(currentStatus)) {
+				throw new MobileApiException(HttpStatus.CONFLICT, "invalid_document_state",
+						"Requirement document is not pending SI approval");
+			}
+			if ("approve".equals(decision)) {
+				rd.setRDStatus("RD Approved By SI");
+			} else {
+				rd.setRDStatus("RD Rejected By SI");
+				rd.setRdNote(requireRejectReason(req));
+			}
 		} else {
-			String reason = requireRejectReason(req);
-			rd.setRDStatus("RD Rejected");
-			rd.setRdNote(reason);
+			if (!"RD Pending For Approval".equalsIgnoreCase(currentStatus)
+					&& !"RD Approved By SI".equalsIgnoreCase(currentStatus)) {
+				throw new MobileApiException(HttpStatus.CONFLICT, "invalid_document_state",
+						"Requirement document is not pending approval");
+			}
+			if ("approve".equals(decision)) {
+				rd.setRDStatus("RD Approved");
+			} else {
+				rd.setRDStatus("RD Rejected");
+				rd.setRdNote(requireRejectReason(req));
+			}
 		}
 		currentSession().update(rd);
 		return toRequirementMap(rd);
@@ -135,28 +203,114 @@ public class MobileDocumentService {
 		return toUnderstandingMap(ud);
 	}
 
+	public Map<String, Object> createUnderstanding(
+			MobileCreateUnderstandingRequest req, MobileUserClaims user) {
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"Understanding document payload is required");
+		}
+		String rdId = trimOrEmpty(req.getRdId());
+		String teamLeader = trimOrEmpty(req.getTeamLeader());
+		String developers = trimOrEmpty(req.getDevelopers());
+		String projectDesc = trimOrEmpty(req.getProjectDesc());
+		if (rdId.isEmpty() || teamLeader.isEmpty() || developers.isEmpty() || projectDesc.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"rdId, teamLeader, developers, and projectDesc are required");
+		}
+
+		requirementDocument rd = findRequirementByIdOrRdId(rdId);
+		if (rd == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
+					"Linked requirement document not found");
+		}
+
+		Integer maxId = (Integer) currentSession()
+				.createQuery("SELECT MAX(SR_NO) FROM UnderstandingDoc")
+				.uniqueResult();
+		int nextId = maxId == null ? 1 : maxId + 1;
+
+		String poNumber = nonEmptyOrDefault(req.getPoNumber(), nonEmptyOrDefault(rd.getPOnumber(), ""));
+		UnderstandingDoc ud = new UnderstandingDoc();
+		ud.setSR_NO(nextId);
+		ud.setUd_id("UD-" + nextId);
+		ud.setRd_id(nonEmptyOrDefault(rd.getRd_id(), "RD-" + rd.getSR_NO()));
+		ud.setPOnumber(poNumber);
+		ud.setProductSuite(nonEmptyOrDefault(req.getProductSuite(), nonEmptyOrDefault(rd.getProductSuitName(), "NA")));
+		ud.setSecurityTool(nonEmptyOrDefault(req.getSecurityTool(), nonEmptyOrDefault(rd.getSecurityTool(), "NA")));
+		ud.setProductManager(nonEmptyOrDefault(req.getProductManager(), nonEmptyOrDefault(rd.getProductManager(), "NA")));
+		ud.setFunctionName(nonEmptyOrDefault(req.getFunctionName(), nonEmptyOrDefault(rd.getFunctionName(), "NA")));
+		ud.setRdNote(nonEmptyOrDefault(rd.getRdNote(), ""));
+		ud.setRdFile(nonEmptyOrDefault(rd.getRdUpload(), ""));
+		ud.setMaskedPOFile(nonEmptyOrDefault(rd.getMaskedPOfile(), ""));
+		ud.setTeam_Leader(teamLeader);
+		ud.setDevelopers(developers);
+		ud.setUdNote(trimOrEmpty(req.getUdNote()));
+		ud.setUDStatus("UD Pending For Approval");
+		ud.setUserID(user.getUsername());
+		ud.setUsername(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		ud.setDesignation(nonEmptyOrDefault(user.getDesignation(), "NA"));
+		ud.setDescription(nonEmptyOrDefault(req.getDescription(), "NA"));
+		ud.setDate(LocalDateTime.now().format(DOC_DATETIME_FORMAT));
+		ud.setProjectDesc(projectDesc);
+		ud.setProjectObj(trimOrEmpty(req.getProjectObj()));
+		ud.setProject_Scope(trimOrEmpty(req.getProjectScope()));
+		ud.setFunction_Requirement(trimOrEmpty(req.getFunctionalRequirement()));
+		ud.setNonFunction_Requirement(trimOrEmpty(req.getNonFunctionalRequirement()));
+		ud.setTechnical_Requirement(trimOrEmpty(req.getTechnicalRequirement()));
+		ud.setProject_startDate(trimOrEmpty(req.getProjectStartDate()));
+		ud.setProject_endDate(trimOrEmpty(req.getProjectEndDate()));
+
+		if (!poNumber.isEmpty()) {
+			PurchaseOrder po = findPurchaseOrderByVlxId(poNumber);
+			if (po != null) {
+				po.setKOM_Status("UD Submitted");
+				currentSession().update(po);
+			}
+		}
+
+		currentSession().save(ud);
+		return toUnderstandingMap(ud);
+	}
+
 	public Map<String, Object> reviewUnderstanding(
 			int id, MobileDocumentReviewRequest req, MobileUserClaims user) {
-		requireDocReviewer(user, false);
+		requireDocReviewer(user);
 		UnderstandingDoc ud = currentSession().get(UnderstandingDoc.class, id);
 		if (ud == null) {
 			throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
 					"Understanding document not found");
 		}
-		String currentStatus = trimOrEmpty(ud.getUDStatus());
-		if (!"UD Pending For Approval".equalsIgnoreCase(currentStatus)) {
-			throw new MobileApiException(HttpStatus.CONFLICT, "invalid_document_state",
-					"Understanding document is not pending approval");
-		}
 		String decision = parseDecision(req);
-		if ("approve".equals(decision)) {
-			ud.setUDStatus("UD Approved By MD");
+		boolean siStage = isSiStageReview(user, req);
+		String currentStatus = trimOrEmpty(ud.getUDStatus());
+
+		if (siStage) {
+			if (!"UD Pending For Approval".equalsIgnoreCase(currentStatus)) {
+				throw new MobileApiException(HttpStatus.CONFLICT, "invalid_document_state",
+						"Understanding document is not pending SI approval");
+			}
+			if ("approve".equals(decision)) {
+				ud.setUDStatus("UD Approved By SI");
+			} else {
+				ud.setUDStatus("UD Rejected By SI");
+				ud.setRejectMDReason(requireRejectReason(req));
+				ud.setRejectedByMD(user.getUsername());
+				ud.setRejectedMDDate(LocalDate.now().format(DATE_FORMAT));
+			}
 		} else {
-			String reason = requireRejectReason(req);
-			ud.setUDStatus("UD Rejected By MD");
-			ud.setRejectMDReason(reason);
-			ud.setRejectedByMD(user.getUsername());
-			ud.setRejectedMDDate(LocalDate.now().format(DATE_FORMAT));
+			if (!"UD Pending For Approval".equalsIgnoreCase(currentStatus)
+					&& !"UD Approved By SI".equalsIgnoreCase(currentStatus)) {
+				throw new MobileApiException(HttpStatus.CONFLICT, "invalid_document_state",
+						"Understanding document is not pending approval");
+			}
+			if ("approve".equals(decision)) {
+				ud.setUDStatus("UD Approved By MD");
+			} else {
+				ud.setUDStatus("UD Rejected By MD");
+				ud.setRejectMDReason(requireRejectReason(req));
+				ud.setRejectedByMD(user.getUsername());
+				ud.setRejectedMDDate(LocalDate.now().format(DATE_FORMAT));
+			}
 		}
 		currentSession().update(ud);
 		return toUnderstandingMap(ud);
@@ -437,15 +591,55 @@ public class MobileDocumentService {
 		return sessionFactory.getCurrentSession();
 	}
 
-	private static void requireDocReviewer(MobileUserClaims user, boolean requirementOnly) {
+	@SuppressWarnings("unchecked")
+	private PurchaseOrder findPurchaseOrderByVlxId(String poNumber) {
+		Query query = currentSession().createQuery("FROM PurchaseOrder WHERE vlx_id = :poNumber");
+		query.setParameter("poNumber", poNumber);
+		query.setMaxResults(1);
+		List<PurchaseOrder> rows = query.list();
+		return rows.isEmpty() ? null : rows.get(0);
+	}
+
+	@SuppressWarnings("unchecked")
+	private requirementDocument findRequirementByIdOrRdId(String rdId) {
+		Query query = currentSession().createQuery("FROM requirementDocument WHERE rd_id = :rdId");
+		query.setParameter("rdId", rdId);
+		query.setMaxResults(1);
+		List<requirementDocument> rows = query.list();
+		if (!rows.isEmpty()) {
+			return rows.get(0);
+		}
+		if (rdId.matches("\\d+")) {
+			return currentSession().get(requirementDocument.class, Integer.parseInt(rdId));
+		}
+		return null;
+	}
+
+	private static void requireDocReviewer(MobileUserClaims user) {
 		String role = trimOrEmpty(user.getRole());
-		boolean allowed = "MD".equalsIgnoreCase(role)
-				|| "Admin".equalsIgnoreCase(role)
-				|| (!requirementOnly && "Head_Projects".equalsIgnoreCase(role));
-		if (!allowed) {
+		if (!isMdOrAdminRole(role) && !isSiRole(role)) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 					"Your role is not authorized to review this document");
 		}
+	}
+
+	private static boolean isSiStageReview(MobileUserClaims user, MobileDocumentReviewRequest req) {
+		String role = trimOrEmpty(user.getRole());
+		if (!isMdOrAdminRole(role)) {
+			return isSiRole(role);
+		}
+		return req != null && "SI".equalsIgnoreCase(trimOrEmpty(req.getStage()));
+	}
+
+	private static boolean isMdOrAdminRole(String role) {
+		return "MD".equalsIgnoreCase(role) || "Admin".equalsIgnoreCase(role);
+	}
+
+	private static boolean isSiRole(String role) {
+		return "SI".equalsIgnoreCase(role)
+				|| "Sales_Initiator".equalsIgnoreCase(role)
+				|| "Head_Projects".equalsIgnoreCase(role)
+				|| "Implementor".equalsIgnoreCase(role);
 	}
 
 	private static String parseDecision(MobileDocumentReviewRequest req) {

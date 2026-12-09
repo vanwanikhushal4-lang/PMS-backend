@@ -300,6 +300,85 @@
               ]
             }
           }
+        },
+        {
+          "name": "Refresh Access Token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 && pm.response.json().token) {",
+                  "    pm.collectionVariables.set('token', pm.response.json().token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "refresh"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Own Profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "profile"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update Own Profile",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"khushal.new@velox.co.in\",\n  \"phone\": \"9876543210\",\n  \"branch\": \"Vashi\",\n  \"location\": \"Navi Mumbai\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "profile"
+              ]
+            }
+          }
         }
       ]
     },
@@ -788,6 +867,34 @@
           }
         },
         {
+          "name": "Create Requirement Document (RD)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"poNumber\": \"PO-4\",\n  \"productSuit\": \"ScanPlus\",\n  \"securityTool\": \"Server Upgradation\",\n  \"productManager\": \"Kuldip Pawar\",\n  \"functionName\": \"Development\",\n  \"description\": \"Mobile RD submission\",\n  \"note\": \"Initial requirements\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/requirements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "requirements"
+              ]
+            }
+          }
+        },
+        {
           "name": "Get Requirement Document Detail",
           "request": {
             "method": "GET",
@@ -918,6 +1025,34 @@
                   "value": "UD Pending For Approval",
                   "disabled": true
                 }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create Understanding Document (UD)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rdId\": \"RD-1\",\n  \"teamLeader\": \"Manish Khedekar\",\n  \"developers\": \"Khushal Vanwani\",\n  \"udNote\": \"Reviewed technical scope\",\n  \"projectDesc\": \"PMS mobile workflow implementation\",\n  \"projectObj\": \"Enable mobile approvals\",\n  \"projectScope\": \"Auth, Tasks, Documents\",\n  \"functionalRequirement\": \"JWT + REST APIs\",\n  \"nonFunctionalRequirement\": \"Response < 500ms\",\n  \"technicalRequirement\": \"Spring Boot 2.7, Java 11\",\n  \"projectStartDate\": \"2026-12-10\",\n  \"projectEndDate\": \"2026-12-25\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/understandings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "understandings"
               ]
             }
           }
@@ -1322,6 +1457,84 @@
               ]
             }
           }
+        },
+        {
+          "name": "Reopen Ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Issue recurred after VPN reconnect\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/reopen",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "reopen"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update Ticket Priority & Severity",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"priority\": \"Critical\",\n  \"severity\": \"High\",\n  \"reason\": \"Escalated by customer - production outage\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/priority",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "priority"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get Ticket Activity Audit Log",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/activity",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "activity"
+              ]
+            }
+          }
         }
       ]
     },
@@ -1379,6 +1592,68 @@
                 {
                   "key": "subCategory1",
                   "value": "Network",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 - Users",
+      "item": [
+        {
+          "name": "Create User (Admin / MD)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"tuser\",\n  \"password\": \"Velox@123\",\n  \"firstName\": \"Testing\",\n  \"lastName\": \"User\",\n  \"email\": \"tuser@example.com\",\n  \"phone\": \"9876543210\",\n  \"role\": \"Developer\",\n  \"designation\": \"Software Developer\",\n  \"branch\": \"Mumbai\",\n  \"department\": \"SOFTWARE DEVELOPMENT\",\n  \"sidebarScope\": \"Home,PMS\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "users"
+              ]
+            }
+          }
+        },
+        {
+          "name": "List Company Users",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "Developer",
+                  "disabled": true
+                },
+                {
+                  "key": "role",
+                  "value": "Developer",
                   "disabled": true
                 }
               ]

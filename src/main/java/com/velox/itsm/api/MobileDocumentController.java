@@ -41,6 +41,16 @@ public class MobileDocumentController {
 		return noStore(documentService.listRequirements(status, user));
 	}
 
+	@PostMapping("/requirements")
+	public ResponseEntity<Map<String, Object>> createRequirement(
+			@RequestBody MobileCreateRequirementRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.status(HttpStatus.CREATED)
+				.cacheControl(CacheControl.noStore())
+				.body(documentService.createRequirement(body, user));
+	}
+
 	@GetMapping("/requirements/{id}")
 	public ResponseEntity<Map<String, Object>> getRequirement(
 			@PathVariable("id") int id,
@@ -83,6 +93,16 @@ public class MobileDocumentController {
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		return noStore(documentService.listUnderstandings(status, user));
+	}
+
+	@PostMapping("/understandings")
+	public ResponseEntity<Map<String, Object>> createUnderstanding(
+			@RequestBody MobileCreateUnderstandingRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.status(HttpStatus.CREATED)
+				.cacheControl(CacheControl.noStore())
+				.body(documentService.createUnderstanding(body, user));
 	}
 
 	@GetMapping("/understandings/{id}")

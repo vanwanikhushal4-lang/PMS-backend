@@ -4,6 +4,7 @@ public class MobileDocumentReviewRequest {
 
 	private String decision;
 	private String reason;
+	private String stage;
 
 	public String getDecision() {
 		return decision;
@@ -19,5 +20,13 @@ public class MobileDocumentReviewRequest {
 
 	public void setReason(String reason) {
 		this.reason = reason;
+	}
+
+	public String getStage() {
+		return stage;
+	}
+
+	public void setStage(String stage) {
+		this.stage = stage;
 	}
 }

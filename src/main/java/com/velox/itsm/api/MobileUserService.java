@@ -1,0 +1,382 @@
+package com.velox.itsm.api;
+
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+import org.hibernate.Query;
+import org.hibernate.Session;
+import org.hibernate.SessionFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.velox.itsm.model.loginmaster;
+import com.velox.itsm.model.usermaster;
+
+/**
+ * User administration and self-profile management backed by scm7 LOGINMASTER.
+ */
+@Service
+@Transactional
+public class MobileUserService {
+
+	private static final DateTimeFormatter REG_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+	private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
+	private static final Pattern PHONE_PATTERN = Pattern.compile("^[0-9+\\-()\\s]{7,20}$");
+
+	private final SessionFactory sessionFactory;
+
+	public MobileUserService(SessionFactory sessionFactory) {
+		this.sessionFactory = sessionFactory;
+	}
+
+	public Map<String, Object> createUser(MobileCreateUserRequest req, MobileUserClaims actor) {
+		requireAdminOrMd(actor);
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"User creation payload is required");
+		}
+
+		String username = trimOrEmpty(req.getUsername());
+		String password = req.getPassword() == null ? "" : req.getPassword();
+		String firstName = trimOrEmpty(req.getFirstName());
+		String lastName = trimOrEmpty(req.getLastName());
+		String email = trimOrEmpty(req.getEmail());
+		String role = trimOrEmpty(req.getRole());
+
+		if (username.isEmpty() || password.isEmpty() || firstName.isEmpty()
+				|| email.isEmpty() || role.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"username, password, firstName, email, and role are required");
+		}
+		if (password.length() < 6) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "weak_password",
+					"password must be at least 6 characters");
+		}
+		if (!EMAIL_PATTERN.matcher(email).matches()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_email",
+					"email format is invalid");
+		}
+
+		String company = nonEmptyOrDefault(actor.getCompany(),
+				nonEmptyOrDefault(req.getCompany(), "Velox Solutions Pvt. Ltd."));
+
+		if (existsDuplicateUser(username, company, role)) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "user_exists",
+					"A user with this username already exists in the company or role");
+		}
+
+		Integer maxLoginId = (Integer) currentSession()
+				.createQuery("SELECT MAX(LOGINID) FROM loginmaster")
+				.uniqueResult();
+		int nextLoginId = maxLoginId == null ? 1 : maxLoginId + 1;
+
+		String branch = nonEmptyOrDefault(req.getBranch(), nonEmptyOrDefault(actor.getBranch(), "NA"));
+		String designation = nonEmptyOrDefault(req.getDesignation(), role);
+		String fullName = lastName.isEmpty() ? firstName : (firstName + " " + lastName).trim();
+
+		loginmaster lm = new loginmaster();
+		lm.setLOGINID(nextLoginId);
+		lm.setUSERNAME(username);
+		lm.setPASSWORD(password);
+		lm.setFULL_NAME(fullName);
+		lm.setEMAIL(email);
+		lm.setPHONE(nonEmptyOrDefault(req.getPhone(), "NA"));
+		lm.setCOMPANY(company);
+		lm.setBRANCH(branch);
+		lm.setDEPARTMENT(nonEmptyOrDefault(req.getDepartment(), "NA"));
+		lm.setSUB_DEPARTMENT(nonEmptyOrDefault(req.getSubDepartment(), "NA"));
+		lm.setLOCATION(nonEmptyOrDefault(req.getLocation(), branch));
+		lm.setROLE_TYPE(role);
+		lm.setLOGIN_TYPE("Non-AD");
+		lm.setLOGIN_SCOPE("NA");
+		lm.setFIRST_LOGIN("True");
+		lm.setDESIGNATION(designation);
+		lm.setVIEW_DESIGNATION(designation);
+		lm.setGROUP_NAME(nonEmptyOrDefault(req.getGroupName(), "NA"));
+		lm.setSIDEBAR_SCOPE(nonEmptyOrDefault(req.getSidebarScope(), "Home,PMS"));
+		lm.setGENDER(nonEmptyOrDefault(req.getGender(), "NA"));
+		lm.setREGISTRATION_DATE(LocalDate.now().format(REG_DATE_FORMAT));
+		currentSession().save(lm);
+
+		if ("User".equalsIgnoreCase(role)) {
+			syncUserMasterIfAbsent(lm);
+		}
+
+		return toCreatedUserMap(lm);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> listUsers(MobileUserClaims actor, String q, String roleFilter) {
+		String company = trimOrEmpty(actor.getCompany());
+		String term = trimOrEmpty(q).toLowerCase(Locale.ROOT);
+		String role = trimOrEmpty(roleFilter);
+		boolean selfOnly = "User".equalsIgnoreCase(trimOrEmpty(actor.getRole()));
+
+		StringBuilder hql = new StringBuilder("FROM loginmaster WHERE 1=1 ");
+		if (!company.isEmpty()) {
+			hql.append("AND COMPANY = :company ");
+		}
+		if (selfOnly) {
+			hql.append("AND USERNAME = :selfUsername ");
+		}
+		if (!role.isEmpty()) {
+			hql.append("AND LOWER(ROLE_TYPE) = :roleFilter ");
+		}
+		hql.append("ORDER BY FULL_NAME ASC, USERNAME ASC");
+
+		Query query = currentSession().createQuery(hql.toString());
+		if (!company.isEmpty()) {
+			query.setParameter("company", company);
+		}
+		if (selfOnly) {
+			query.setParameter("selfUsername", actor.getUsername());
+		}
+		if (!role.isEmpty()) {
+			query.setParameter("roleFilter", role.toLowerCase(Locale.ROOT));
+		}
+
+		List<loginmaster> rows = query.list();
+		List<Map<String, Object>> result = new ArrayList<>();
+		for (loginmaster lm : rows) {
+			if (!term.isEmpty()) {
+				String hay = (trimOrEmpty(lm.getUSERNAME()) + " "
+						+ trimOrEmpty(lm.getFULL_NAME()) + " "
+						+ trimOrEmpty(lm.getEMAIL()) + " "
+						+ trimOrEmpty(lm.getROLE_TYPE()) + " "
+						+ trimOrEmpty(lm.getDESIGNATION()) + " "
+						+ trimOrEmpty(lm.getDEPARTMENT()) + " "
+						+ trimOrEmpty(lm.getBRANCH()) + " "
+						+ trimOrEmpty(lm.getGROUP_NAME())).toLowerCase(Locale.ROOT);
+				if (!hay.contains(term)) {
+					continue;
+				}
+			}
+			result.add(toUserSummaryMap(lm));
+		}
+		return result;
+	}
+
+	@Transactional(readOnly = true)
+	public Map<String, Object> getOwnProfile(MobileUserClaims user) {
+		loginmaster account = requireOwnAccount(user);
+		return toProfileMap(account, user.getCompanyCode());
+	}
+
+	public Map<String, Object> updateOwnProfile(MobileUpdateProfileRequest req, MobileUserClaims user) {
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"Profile update payload is required");
+		}
+		loginmaster account = requireOwnAccount(user);
+
+		if (req.getEmail() != null && !trimOrEmpty(req.getEmail()).isEmpty()) {
+			String email = trimOrEmpty(req.getEmail());
+			if (!EMAIL_PATTERN.matcher(email).matches()) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_email",
+						"email format is invalid");
+			}
+			account.setEMAIL(email);
+		}
+		if (req.getPhone() != null && !trimOrEmpty(req.getPhone()).isEmpty()) {
+			String phone = trimOrEmpty(req.getPhone());
+			if (!PHONE_PATTERN.matcher(phone).matches()) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_phone",
+						"phone format is invalid");
+			}
+			account.setPHONE(phone);
+		}
+		if (req.getBranch() != null && !trimOrEmpty(req.getBranch()).isEmpty()) {
+			account.setBRANCH(trimOrEmpty(req.getBranch()));
+		}
+		if (req.getLocation() != null && !trimOrEmpty(req.getLocation()).isEmpty()) {
+			account.setLOCATION(trimOrEmpty(req.getLocation()));
+		}
+
+		currentSession().update(account);
+		return toProfileMap(account, user.getCompanyCode());
+	}
+
+	@SuppressWarnings("unchecked")
+	public MobileUserClaims refreshClaimsFromDb(MobileUserClaims claims) {
+		loginmaster account = findAccountOrNull(claims.getUsername(), claims.getCompany());
+		if (account == null) {
+			throw new MobileApiException(HttpStatus.UNAUTHORIZED, "user_not_found",
+					"User account no longer exists");
+		}
+		return new MobileUserClaims(
+				nonEmptyOrDefault(account.getUSERNAME(), claims.getUsername()),
+				nonEmptyOrDefault(account.getFULL_NAME(), claims.getFullname()),
+				nonEmptyOrDefault(account.getROLE_TYPE(), claims.getRole()),
+				nonEmptyOrDefault(account.getCOMPANY(), claims.getCompany()),
+				claims.getCompanyCode(),
+				nonEmptyOrDefault(account.getDESIGNATION(), claims.getDesignation()),
+				nonEmptyOrDefault(account.getBRANCH(), claims.getBranch()),
+				nonEmptyOrDefault(account.getDEPARTMENT(), claims.getDepartment()),
+				parsePermissions(account.getSIDEBAR_SCOPE()));
+	}
+
+	@SuppressWarnings("unchecked")
+	private boolean existsDuplicateUser(String username, String company, String role) {
+		Query query = currentSession().createQuery(
+				"SELECT COUNT(*) FROM loginmaster WHERE "
+						+ "(LOWER(USERNAME) = :username AND LOWER(COMPANY) = :company) "
+						+ "OR (LOWER(USERNAME) = :username AND LOWER(ROLE_TYPE) = :role)");
+		query.setParameter("username", username.toLowerCase(Locale.ROOT));
+		query.setParameter("company", company.toLowerCase(Locale.ROOT));
+		query.setParameter("role", role.toLowerCase(Locale.ROOT));
+		Number count = (Number) query.uniqueResult();
+		return count != null && count.longValue() > 0L;
+	}
+
+	@SuppressWarnings("unchecked")
+	private void syncUserMasterIfAbsent(loginmaster lm) {
+		Query check = currentSession().createQuery(
+				"SELECT COUNT(*) FROM usermaster WHERE LOWER(USERNAME) = :username AND LOWER(COMPANY) = :company");
+		check.setParameter("username", lm.getUSERNAME().toLowerCase(Locale.ROOT));
+		check.setParameter("company", lm.getCOMPANY().toLowerCase(Locale.ROOT));
+		Number count = (Number) check.uniqueResult();
+		if (count != null && count.longValue() > 0L) {
+			return;
+		}
+		Integer maxUserId = (Integer) currentSession()
+				.createQuery("SELECT MAX(USERID) FROM usermaster")
+				.uniqueResult();
+		int nextUserId = maxUserId == null ? 1 : maxUserId + 1;
+
+		usermaster um = new usermaster();
+		um.setUSERID(nextUserId);
+		um.setUSERNAME(lm.getUSERNAME());
+		um.setPASSWORD(lm.getPASSWORD());
+		um.setCONFPASS(lm.getPASSWORD());
+		um.setMAIL(lm.getEMAIL());
+		um.setPHONE(lm.getPHONE());
+		um.setNAME(lm.getFULL_NAME());
+		um.setCOMPANY(lm.getCOMPANY());
+		um.setBRANCH_NAME(lm.getBRANCH());
+		um.setDEPARTMENT_NAME(lm.getDEPARTMENT());
+		um.setLOGIN_TYPE("Non-AD");
+		um.setCATEGORY("NA");
+		currentSession().save(um);
+	}
+
+	private loginmaster requireOwnAccount(MobileUserClaims user) {
+		loginmaster account = findAccountOrNull(user.getUsername(), user.getCompany());
+		if (account == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "user_not_found",
+					"User account not found");
+		}
+		return account;
+	}
+
+	@SuppressWarnings("unchecked")
+	private loginmaster findAccountOrNull(String username, String company) {
+		String uname = trimOrEmpty(username);
+		String comp = trimOrEmpty(company);
+		StringBuilder hql = new StringBuilder("FROM loginmaster WHERE USERNAME = :username ");
+		if (!comp.isEmpty()) {
+			hql.append("AND COMPANY = :company ");
+		}
+		Query query = currentSession().createQuery(hql.toString());
+		query.setParameter("username", uname);
+		if (!comp.isEmpty()) {
+			query.setParameter("company", comp);
+		}
+		query.setMaxResults(1);
+		List<loginmaster> rows = query.list();
+		return rows.isEmpty() ? null : rows.get(0);
+	}
+
+	private static void requireAdminOrMd(MobileUserClaims actor) {
+		String role = trimOrEmpty(actor.getRole());
+		if (!"Admin".equalsIgnoreCase(role) && !"MD".equalsIgnoreCase(role)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only Admin or MD can create users");
+		}
+	}
+
+	private static Map<String, Object> toCreatedUserMap(loginmaster lm) {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("id", lm.getLOGINID());
+		map.put("username", nonEmptyOrDefault(lm.getUSERNAME(), ""));
+		map.put("fullname", nonEmptyOrDefault(lm.getFULL_NAME(), ""));
+		map.put("email", nonEmptyOrDefault(lm.getEMAIL(), ""));
+		map.put("phone", nonEmptyOrDefault(lm.getPHONE(), "NA"));
+		map.put("role", nonEmptyOrDefault(lm.getROLE_TYPE(), ""));
+		map.put("company", nonEmptyOrDefault(lm.getCOMPANY(), ""));
+		map.put("branch", nonEmptyOrDefault(lm.getBRANCH(), "NA"));
+		map.put("department", nonEmptyOrDefault(lm.getDEPARTMENT(), "NA"));
+		map.put("designation", nonEmptyOrDefault(lm.getDESIGNATION(), ""));
+		return map;
+	}
+
+	private static Map<String, Object> toUserSummaryMap(loginmaster lm) {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("id", lm.getLOGINID());
+		map.put("username", nonEmptyOrDefault(lm.getUSERNAME(), ""));
+		map.put("fullname", nonEmptyOrDefault(lm.getFULL_NAME(), ""));
+		map.put("email", nonEmptyOrDefault(lm.getEMAIL(), ""));
+		map.put("phone", nonEmptyOrDefault(lm.getPHONE(), "NA"));
+		map.put("role", nonEmptyOrDefault(lm.getROLE_TYPE(), ""));
+		map.put("designation", nonEmptyOrDefault(lm.getDESIGNATION(), ""));
+		map.put("branch", nonEmptyOrDefault(lm.getBRANCH(), "NA"));
+		map.put("department", nonEmptyOrDefault(lm.getDEPARTMENT(), "NA"));
+		map.put("group", nonEmptyOrDefault(lm.getGROUP_NAME(), "NA"));
+		map.put("activeStatus", nonEmptyOrDefault(lm.getACTIVE_STATUS(), "NA"));
+		return map;
+	}
+
+	private static Map<String, Object> toProfileMap(loginmaster lm, String companyCode) {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("id", lm.getLOGINID());
+		map.put("username", nonEmptyOrDefault(lm.getUSERNAME(), ""));
+		map.put("fullname", nonEmptyOrDefault(lm.getFULL_NAME(), ""));
+		map.put("email", nonEmptyOrDefault(lm.getEMAIL(), ""));
+		map.put("phone", nonEmptyOrDefault(lm.getPHONE(), "NA"));
+		map.put("role", nonEmptyOrDefault(lm.getROLE_TYPE(), ""));
+		map.put("designation", nonEmptyOrDefault(lm.getDESIGNATION(), ""));
+		map.put("company", nonEmptyOrDefault(lm.getCOMPANY(), ""));
+		map.put("companyCode", nonEmptyOrDefault(companyCode, ""));
+		map.put("branch", nonEmptyOrDefault(lm.getBRANCH(), "NA"));
+		map.put("department", nonEmptyOrDefault(lm.getDEPARTMENT(), "NA"));
+		map.put("location", nonEmptyOrDefault(lm.getLOCATION(), "NA"));
+		map.put("group", nonEmptyOrDefault(lm.getGROUP_NAME(), "NA"));
+		map.put("permissions", parsePermissions(lm.getSIDEBAR_SCOPE()));
+		map.put("registrationDate", nonEmptyOrDefault(lm.getREGISTRATION_DATE(), ""));
+		map.put("lastLoginTime", nonEmptyOrDefault(lm.getLast_login_time(), ""));
+		return map;
+	}
+
+	private static List<String> parsePermissions(String rawScope) {
+		List<String> permissions = new ArrayList<>();
+		if (rawScope == null || rawScope.trim().isEmpty() || "NA".equalsIgnoreCase(rawScope.trim())) {
+			return permissions;
+		}
+		for (String part : rawScope.split(",")) {
+			String trimmed = part.trim();
+			if (!trimmed.isEmpty() && !"NA".equalsIgnoreCase(trimmed)) {
+				permissions.add(trimmed);
+			}
+		}
+		return permissions;
+	}
+
+	private Session currentSession() {
+		return sessionFactory.getCurrentSession();
+	}
+
+	private static String nonEmptyOrDefault(String value, String fallback) {
+		return (value == null || value.trim().isEmpty()) ? fallback : value.trim();
+	}
+
+	private static String trimOrEmpty(String value) {
+		return value == null ? "" : value.trim();
+	}
+}

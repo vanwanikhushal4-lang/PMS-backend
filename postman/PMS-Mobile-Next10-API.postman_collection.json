@@ -1,0 +1,471 @@
+{
+  "info": {
+    "name": "PMS Mobile REST APIs - Next 10 + SI Review",
+    "description": "Focused Postman Collection v2.1 for the 10 new Mobile REST endpoints and 2 RD/UD SI-stage review endpoints. Run Login first to auto-populate {{token}}.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8089",
+      "type": "string"
+    },
+    {
+      "key": "token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reqDocId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "udDocId",
+      "value": "1",
+      "type": "string"
+    },
+    {
+      "key": "ticketId",
+      "value": "INC-1",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "00 - Auth Setup",
+      "item": [
+        {
+          "name": "Login (Saves Token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 && pm.response.json().token) {",
+                  "    pm.collectionVariables.set('token', pm.response.json().token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"companyCode\": \"vspl\",\n  \"username\": \"10473\",\n  \"password\": \"Velox@123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "login"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Module A - Project Documents (RD & UD)",
+      "item": [
+        {
+          "name": "1. Create Requirement Document (RD)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201 && pm.response.json().id) {",
+                  "    pm.collectionVariables.set('reqDocId', String(pm.response.json().id));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"poNumber\": \"PO-4\",\n  \"productSuit\": \"ScanPlus\",\n  \"securityTool\": \"Server Upgradation\",\n  \"productManager\": \"Kuldip Pawar\",\n  \"functionName\": \"Development\",\n  \"description\": \"Mobile RD submission\",\n  \"note\": \"Initial requirements\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/requirements",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "requirements"
+              ]
+            }
+          }
+        },
+        {
+          "name": "2. Create Understanding Document (UD)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 201 && pm.response.json().id) {",
+                  "    pm.collectionVariables.set('udDocId', String(pm.response.json().id));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"rdId\": \"RD-1\",\n  \"teamLeader\": \"Manish Khedekar\",\n  \"developers\": \"Khushal Vanwani\",\n  \"udNote\": \"Reviewed technical scope\",\n  \"projectDesc\": \"PMS mobile workflow implementation\",\n  \"projectObj\": \"Enable mobile approvals\",\n  \"projectScope\": \"Auth, Tasks, Documents\",\n  \"functionalRequirement\": \"JWT + REST APIs\",\n  \"nonFunctionalRequirement\": \"Response < 500ms\",\n  \"technicalRequirement\": \"Spring Boot 2.7, Java 11\",\n  \"projectStartDate\": \"2026-12-10\",\n  \"projectEndDate\": \"2026-12-25\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/understandings",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "understandings"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Review Requirement Document (SI / MD / Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"approve\",\n  \"stage\": \"SI\",\n  \"reason\": \"Required 1-255 chars when rejecting\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/requirements/{{reqDocId}}/review",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "requirements",
+                "{{reqDocId}}",
+                "review"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Review Understanding Document (SI / MD / Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"decision\": \"approve\",\n  \"stage\": \"SI\",\n  \"reason\": \"Required 1-255 chars when rejecting\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/documents/understandings/{{udDocId}}/review",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "documents",
+                "understandings",
+                "{{udDocId}}",
+                "review"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Module B - Users & Profile",
+      "item": [
+        {
+          "name": "3. Create User (Admin / MD)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"tuser\",\n  \"password\": \"Velox@123\",\n  \"firstName\": \"Testing\",\n  \"lastName\": \"User\",\n  \"email\": \"tuser@example.com\",\n  \"phone\": \"9876543210\",\n  \"role\": \"Developer\",\n  \"designation\": \"Software Developer\",\n  \"branch\": \"Mumbai\",\n  \"department\": \"SOFTWARE DEVELOPMENT\",\n  \"sidebarScope\": \"Home,PMS\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "users"
+              ]
+            }
+          }
+        },
+        {
+          "name": "4. List Company Users",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/users",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "users"
+              ],
+              "query": [
+                {
+                  "key": "q",
+                  "value": "Developer",
+                  "disabled": true
+                },
+                {
+                  "key": "role",
+                  "value": "Developer",
+                  "disabled": true
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "5. Get Own Profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "profile"
+              ]
+            }
+          }
+        },
+        {
+          "name": "6. Update Own Profile",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"khushal.new@velox.co.in\",\n  \"phone\": \"9876543210\",\n  \"branch\": \"Vashi\",\n  \"location\": \"Navi Mumbai\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/profile",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "profile"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Module C - Helpdesk Tickets",
+      "item": [
+        {
+          "name": "7. Reopen Ticket",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Issue recurred after VPN reconnect\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/reopen",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "reopen"
+              ]
+            }
+          }
+        },
+        {
+          "name": "8. Update Ticket Priority & Severity",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"priority\": \"Critical\",\n  \"severity\": \"High\",\n  \"reason\": \"Escalated by customer - production outage\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/priority",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "priority"
+              ]
+            }
+          }
+        },
+        {
+          "name": "9. Get Ticket Activity Audit Log",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/activity",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "tickets",
+                "{{ticketId}}",
+                "activity"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Module D - Token Refresh",
+      "item": [
+        {
+          "name": "10. Refresh Access Token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200 && pm.response.json().token) {",
+                  "    pm.collectionVariables.set('token', pm.response.json().token);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mobile/auth/refresh",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mobile",
+                "auth",
+                "refresh"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

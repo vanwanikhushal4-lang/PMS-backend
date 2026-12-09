@@ -34,11 +34,7 @@ public class AdminController {
 	}
 	
 	
-	
-	
-	
-	
-	
+
 	
 	//05/09/2024
 	@RequestMapping(value = { "/HRHome" }, method = RequestMethod.GET)
