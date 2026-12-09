@@ -1,5 +1,7 @@
 package com.velox.itsm.api;
 
+import static com.velox.itsm.api.MobileApiResponses.okData;
+
 import java.util.Map;
 
 import javax.servlet.http.HttpServletRequest;
@@ -30,6 +32,20 @@ public class MobileDashboardController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(dashboardService.getDashboardSummary(user));
+	}
+
+	@GetMapping("/dashboard/admin")
+	public ResponseEntity<Map<String, Object>> adminDashboard(HttpServletRequest request) {
+		MobileRoleGuard.requireAdmin(request);
+		return okData(dashboardService.getAdminDashboardSummary());
+	}
+
+	@GetMapping("/dashboard/hr")
+	public ResponseEntity<Map<String, Object>> hrDashboard(
+			@RequestParam(value = "company", required = false) String company,
+			HttpServletRequest request) {
+		MobileRoleGuard.requireAnyRole(request, "Admin", "HR");
+		return okData(dashboardService.getHrDashboardSummary(company));
 	}
 
 	@GetMapping("/notifications")

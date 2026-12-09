@@ -300,6 +300,79 @@ public class MobileDashboardService {
 		return result;
 	}
 
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getAdminDashboardSummary() {
+		Map<String, Object> counts = new LinkedHashMap<>();
+		counts.put("users", countScalar("SELECT COUNT(*) FROM loginmaster", null, null));
+		counts.put("adUsers", countScalar("SELECT COUNT(*) FROM AD_USER_MANAGE", null, null));
+		counts.put("companies", countScalar("SELECT COUNT(*) FROM companynames", null, null));
+		counts.put("branches", countScalar("SELECT COUNT(*) FROM sitenames", null, null));
+		counts.put("departments", countScalar("SELECT COUNT(*) FROM departmentnames", null, null));
+		counts.put("categories", countScalar("SELECT COUNT(*) FROM categorymaster", null, null));
+		counts.put("serviceCatalogueItems", countScalar("SELECT COUNT(*) FROM servicecataloguemaster", null, null));
+		counts.put("slaRules", countScalar("SELECT COUNT(*) FROM sla_master", null, null));
+		counts.put("outages", countScalar("SELECT COUNT(*) FROM outage_master", null, null));
+		counts.put("tickets", countScalar("SELECT COUNT(*) FROM ticket", null, null));
+		counts.put("projects", countScalar("SELECT COUNT(*) FROM ProjectData", null, null));
+
+		Map<String, Long> usersByRole = new LinkedHashMap<>();
+		List<Object[]> roleRows = currentSession()
+				.createQuery("SELECT ROLE_TYPE, COUNT(*) FROM loginmaster GROUP BY ROLE_TYPE ORDER BY COUNT(*) DESC")
+				.list();
+		for (Object[] row : roleRows) {
+			usersByRole.put(nonEmptyOrDefault(trimOrEmptyObj(row[0]), "Unknown"),
+					((Number) row[1]).longValue());
+		}
+
+		Map<String, Object> summary = new LinkedHashMap<>();
+		summary.put("counts", counts);
+		summary.put("usersByRole", usersByRole);
+		return summary;
+	}
+
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getHrDashboardSummary(String companyFilter) {
+		String company = trimOrEmpty(companyFilter);
+		StringBuilder activeHql = new StringBuilder("SELECT COUNT(*) FROM loginmaster WHERE 1=1 ");
+		StringBuilder deletedHql = new StringBuilder("SELECT COUNT(*) FROM Deleted_Employees WHERE 1=1 ");
+		StringBuilder roleHql = new StringBuilder("SELECT ROLE_TYPE, COUNT(*) FROM loginmaster WHERE 1=1 ");
+		if (!company.isEmpty()) {
+			activeHql.append("AND LOWER(COMPANY) = :company ");
+			deletedHql.append("AND LOWER(COMPANY) = :company ");
+			roleHql.append("AND LOWER(COMPANY) = :company ");
+		}
+		roleHql.append("GROUP BY ROLE_TYPE ORDER BY COUNT(*) DESC");
+
+		long activeEmployees = countWithOptionalCompany(activeHql.toString(), company);
+		long deletedEmployees = countWithOptionalCompany(deletedHql.toString(), company);
+
+		Query roleQuery = currentSession().createQuery(roleHql.toString());
+		if (!company.isEmpty()) {
+			roleQuery.setParameter("company", company.toLowerCase(Locale.ROOT));
+		}
+		Map<String, Long> byRole = new LinkedHashMap<>();
+		for (Object[] row : (List<Object[]>) roleQuery.list()) {
+			byRole.put(nonEmptyOrDefault(trimOrEmptyObj(row[0]), "Unknown"),
+					((Number) row[1]).longValue());
+		}
+
+		Map<String, Object> summary = new LinkedHashMap<>();
+		summary.put("company", company.isEmpty() ? "ALL" : company);
+		summary.put("activeEmployees", activeEmployees);
+		summary.put("archivedEmployees", deletedEmployees);
+		summary.put("byRole", byRole);
+		return summary;
+	}
+
+	private long countWithOptionalCompany(String hql, String company) {
+		Query query = currentSession().createQuery(hql);
+		if (!company.isEmpty()) {
+			query.setParameter("company", company.toLowerCase(Locale.ROOT));
+		}
+		Number count = (Number) query.uniqueResult();
+		return count == null ? 0L : count.longValue();
+	}
+
 	private long countPendingDateRequests(String fullname, String role) {
 		StringBuilder hql = new StringBuilder(
 				"SELECT COUNT(*) FROM DaywiseTask WHERE updateDate_Status = 'Pending for approval' ");

@@ -12,6 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -49,6 +50,15 @@ public class MobileDocumentController {
 		return noStore(documentService.getRequirement(id));
 	}
 
+	@PostMapping("/requirements")
+	public ResponseEntity<Map<String, Object>> createRequirement(
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.createdData(
+				"Requirement document created", documentService.createRequirement(body, user));
+	}
+
 	@PostMapping("/requirements/{id}/review")
 	public ResponseEntity<Map<String, Object>> reviewRequirement(
 			@PathVariable("id") int id,
@@ -56,6 +66,15 @@ public class MobileDocumentController {
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		return noStore(documentService.reviewRequirement(id, body, user));
+	}
+
+	@PostMapping("/requirements/{id}/si-review")
+	public ResponseEntity<Map<String, Object>> siReviewRequirement(
+			@PathVariable("id") int id,
+			@RequestBody MobileDocumentReviewRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(documentService.siReviewRequirement(id, body, user));
 	}
 
 	@PostMapping("/requirements/{id}/files")
@@ -93,6 +112,15 @@ public class MobileDocumentController {
 		return noStore(documentService.getUnderstanding(id));
 	}
 
+	@PostMapping("/understandings")
+	public ResponseEntity<Map<String, Object>> createUnderstanding(
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.createdData(
+				"Understanding document created", documentService.createUnderstanding(body, user));
+	}
+
 	@PostMapping("/understandings/{id}/review")
 	public ResponseEntity<Map<String, Object>> reviewUnderstanding(
 			@PathVariable("id") int id,
@@ -100,6 +128,15 @@ public class MobileDocumentController {
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		return noStore(documentService.reviewUnderstanding(id, body, user));
+	}
+
+	@PostMapping("/understandings/{id}/si-review")
+	public ResponseEntity<Map<String, Object>> siReviewUnderstanding(
+			@PathVariable("id") int id,
+			@RequestBody MobileDocumentReviewRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(documentService.siReviewUnderstanding(id, body, user));
 	}
 
 	@PostMapping("/understandings/{id}/files")
@@ -137,6 +174,23 @@ public class MobileDocumentController {
 		return ResponseEntity.status(HttpStatus.CREATED)
 				.cacheControl(CacheControl.noStore())
 				.body(documentService.scheduleKickoff(body, user));
+	}
+
+	@GetMapping("/kickoffs/{id}")
+	public ResponseEntity<Map<String, Object>> getKickoff(
+			@PathVariable("id") int id,
+			HttpServletRequest request) {
+		JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(documentService.getKickoff(id));
+	}
+
+	@PatchMapping("/kickoffs/{id}/status")
+	public ResponseEntity<Map<String, Object>> updateKickoffStatus(
+			@PathVariable("id") int id,
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(documentService.updateKickoffStatus(id, body, user));
 	}
 
 	private static ResponseEntity<InputStreamResource> fileResponse(

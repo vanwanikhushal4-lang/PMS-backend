@@ -7,6 +7,18 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+
+import javax.mail.Authenticator;
+import javax.mail.BodyPart;
+import javax.mail.Message;
+import javax.mail.Multipart;
+import javax.mail.PasswordAuthentication;
+import javax.mail.Transport;
+import javax.mail.internet.InternetAddress;
+import javax.mail.internet.MimeBodyPart;
+import javax.mail.internet.MimeMessage;
+import javax.mail.internet.MimeMultipart;
 
 import org.hibernate.Query;
 import org.hibernate.Session;
@@ -18,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.velox.itsm.dao.mail;
 import com.velox.itsm.model.company_code_master;
 import com.velox.itsm.model.loginmaster;
+import com.velox.itsm.model.mail_config;
 
 /**
  * Handles password change and forgot-password OTP reset flows against scm7 loginmaster.
@@ -107,7 +120,7 @@ public class MobileAuthService {
 		account.setTIMESTAMP(LocalDateTime.now().format(OTP_TS_FORMAT));
 		currentSession().update(account);
 
-		boolean emailSent = trySendResetMail(account.getFULL_NAME(), otp, email);
+		boolean emailSent = trySendResetMail(account.getFULL_NAME(), account.getCOMPANY(), otp, email);
 
 		Map<String, Object> response = new LinkedHashMap<>();
 		response.put("status", "otp_generated");
@@ -215,7 +228,11 @@ public class MobileAuthService {
 		enggUpdate.executeUpdate();
 	}
 
-	private static boolean trySendResetMail(String fullname, String otp, String email) {
+	private boolean trySendResetMail(String fullname, String company, String otp, String email) {
+		mail_config dbConfig = findMailConfig(company);
+		if (dbConfig != null && sendViaMailConfig(dbConfig, fullname, otp, email)) {
+			return true;
+		}
 		String smtpUser = System.getenv("SCM_SMTP_USER");
 		String smtpPass = System.getenv("SCM_SMTP_PASSWORD");
 		if (smtpUser == null || smtpUser.trim().isEmpty()
@@ -228,6 +245,89 @@ public class MobileAuthService {
 					otp,
 					email);
 			return "Success".equalsIgnoreCase(res);
+		} catch (Exception ex) {
+			return false;
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private mail_config findMailConfig(String company) {
+		try {
+			if (!trimOrEmpty(company).isEmpty()) {
+				Query q = currentSession().createQuery(
+						"FROM mail_config WHERE COMPANY = :company ORDER BY SNO DESC");
+				q.setParameter("company", trimOrEmpty(company));
+				q.setMaxResults(1);
+				List<mail_config> rows = q.list();
+				if (!rows.isEmpty()) {
+					return rows.get(0);
+				}
+			}
+			Query fallback = currentSession().createQuery("FROM mail_config ORDER BY SNO DESC");
+			fallback.setMaxResults(1);
+			List<mail_config> all = fallback.list();
+			return all.isEmpty() ? null : all.get(0);
+		} catch (Exception ex) {
+			return null;
+		}
+	}
+
+	private static boolean sendViaMailConfig(mail_config cfg, String fullname, String otp, String recipientEmail) {
+		String host = trimOrEmpty(cfg.getHOST());
+		String username = trimOrEmpty(cfg.getE_MAIL());
+		String password = cfg.getPASSWRD() == null ? "" : cfg.getPASSWRD();
+		String fromAddress = trimOrEmpty(cfg.getSENDERID()).isEmpty() ? username : trimOrEmpty(cfg.getSENDERID());
+		if (host.isEmpty() || "NA".equalsIgnoreCase(host)
+				|| username.isEmpty() || "NA".equalsIgnoreCase(username)
+				|| password.trim().isEmpty()) {
+			return false;
+		}
+		int port = cfg.getPORT() > 0 ? cfg.getPORT() : 587;
+		boolean authEnabled = !"false".equalsIgnoreCase(trimOrEmpty(cfg.getAUTHO()));
+		boolean startTls = !"false".equalsIgnoreCase(trimOrEmpty(cfg.getSTART_TLS()));
+
+		Properties props = new Properties();
+		props.put("mail.smtp.host", host);
+		props.put("mail.smtp.port", String.valueOf(port));
+		props.put("mail.smtp.auth", String.valueOf(authEnabled));
+		props.put("mail.smtp.starttls.enable", String.valueOf(startTls));
+		props.put("mail.smtp.ssl.protocols", "TLSv1.2");
+		props.put("mail.smtp.ssl.trust", host);
+		if (port == 465) {
+			props.put("mail.smtp.ssl.enable", "true");
+		}
+
+		try {
+			javax.mail.Session mailSession = authEnabled
+					? javax.mail.Session.getInstance(props, new Authenticator() {
+						@Override
+						protected PasswordAuthentication getPasswordAuthentication() {
+							return new PasswordAuthentication(username, password);
+						}
+					})
+					: javax.mail.Session.getInstance(props);
+
+			String displayName = (fullname == null || fullname.trim().isEmpty()) ? "User" : fullname.trim();
+			String bodyHtml = "<b>This is an electronically auto-generated email. Please do not reply to this message.</b><br><br>"
+					+ "Dear " + displayName + ",<br><br>"
+					+ "We have received a request to reset your password. Please use the following OTP (One-Time Password) to complete the process:<br><br>"
+					+ "<b style='font-size: 24px; color: #007bff;'>" + otp + "</b><br><br>"
+					+ "This OTP is valid for the next 5 minutes. If you did not request this, please ignore this email.<br><br>"
+					+ "<p>Best Regards,<br>Velox Solutions Pvt. Ltd.</p>";
+
+			MimeMessage message = new MimeMessage(mailSession);
+			message.setFrom(new InternetAddress(fromAddress));
+			message.setRecipients(Message.RecipientType.TO, InternetAddress.parse(recipientEmail));
+			message.setSubject("One-Time Password");
+
+			BodyPart messageBodyPart = new MimeBodyPart();
+			messageBodyPart.setContent(bodyHtml, "text/html");
+			Multipart multipart = new MimeMultipart();
+			multipart.addBodyPart(messageBodyPart);
+			message.setContent(multipart);
+
+			Transport.send(message);
+			return true;
 		} catch (Exception ex) {
 			return false;
 		}

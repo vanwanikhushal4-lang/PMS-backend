@@ -25,6 +25,7 @@ class JwtServiceTest {
 				"Software Developer",
 				"Vashi",
 				"SOFTWARE DEVELOPMENT",
+				"Remote Support",
 				Arrays.asList("Home", "PMS"));
 
 		String token = service.generateToken(expected);
@@ -34,6 +35,7 @@ class JwtServiceTest {
 		assertEquals("Developer", actual.getRole());
 		assertEquals("Velox Solutions Pvt. Ltd.", actual.getCompany());
 		assertEquals("vspl", actual.getCompanyCode());
+		assertEquals("Remote Support", actual.getGroup());
 		assertEquals(Arrays.asList("Home", "PMS"), actual.getPermissions());
 	}
 

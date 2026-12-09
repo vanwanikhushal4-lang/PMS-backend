@@ -8,7 +8,9 @@ import javax.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -58,5 +60,56 @@ public class MobileProjectController {
 		return ResponseEntity.status(HttpStatus.CREATED)
 				.cacheControl(CacheControl.noStore())
 				.body(pmsService.createProject(body, user));
+	}
+
+	@GetMapping("/{id}")
+	public ResponseEntity<Map<String, Object>> detail(
+			@PathVariable("id") int projectId,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(pmsService.getProjectDetail(projectId, user));
+	}
+
+	@DeleteMapping("/{id}")
+	public ResponseEntity<Map<String, Object>> delete(
+			@PathVariable("id") int projectId,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okMessage("Project deleted", pmsService.deleteProject(projectId, user));
+	}
+
+	@GetMapping("/catalog")
+	public ResponseEntity<Map<String, Object>> listCatalog(
+			@RequestParam(value = "productSuit", required = false) String productSuit,
+			@RequestParam(value = "securitySolution", required = false) String securitySolution,
+			HttpServletRequest request) {
+		JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okItems(pmsService.listProjectCatalog(productSuit, securitySolution));
+	}
+
+	@PostMapping("/catalog")
+	public ResponseEntity<Map<String, Object>> createCatalog(
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.createdData(
+				"Project catalog entry created", pmsService.createProjectCatalog(body, user));
+	}
+
+	@GetMapping("/teams")
+	public ResponseEntity<Map<String, Object>> listTeams(
+			@RequestParam(value = "productSuit", required = false) String productSuit,
+			@RequestParam(value = "solution", required = false) String solution,
+			HttpServletRequest request) {
+		JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okItems(pmsService.listTeams(productSuit, solution));
+	}
+
+	@PostMapping("/teams")
+	public ResponseEntity<Map<String, Object>> createTeam(
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.createdData("Team mapping saved", pmsService.createTeam(body, user));
 	}
 }

@@ -1,5 +1,10 @@
 package com.velox.itsm.api;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -13,9 +18,13 @@ import java.util.Set;
 import org.hibernate.Query;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 import com.velox.itsm.model.ESCALATION_MASTER;
 import com.velox.itsm.model.ESCALATION_MATRIX;
@@ -23,6 +32,7 @@ import com.velox.itsm.model.loginmaster;
 import com.velox.itsm.model.sla;
 import com.velox.itsm.model.sla_master;
 import com.velox.itsm.model.ticket;
+import com.velox.itsm.model.ticket_activity_log;
 import com.velox.itsm.model.ticket_assigned;
 import com.velox.itsm.model.ticket_resolved;
 import com.velox.itsm.model.ticket_tracking;
@@ -39,9 +49,18 @@ public class MobileTicketService {
 	private static final DateTimeFormatter ACTIVITY_FORMAT = DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss");
 
 	private final SessionFactory sessionFactory;
+	private final Path uploadRoot;
 
 	public MobileTicketService(SessionFactory sessionFactory) {
+		this(sessionFactory, "C:/SCM");
+	}
+
+	@Autowired
+	public MobileTicketService(
+			SessionFactory sessionFactory,
+			@Value("${mobile.upload-dir:C:/SCM}") String uploadDir) {
 		this.sessionFactory = sessionFactory;
+		this.uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
 	}
 
 	@Transactional(readOnly = true)
@@ -614,6 +633,258 @@ public class MobileTicketService {
 
 		ticket_tracking tr = saveTrackingEntry(t, effectiveStatus, message, activityStr, user);
 		return toTrackingMap(tr);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> listAssignedToMe(String statusFilter, Boolean vipOnly, MobileUserClaims user) {
+		requireStaffRole(user, "Only support staff or coordinators can view assigned ticket queues");
+		String company = trimOrEmpty(user.getCompany());
+		String username = trimOrEmpty(user.getUsername());
+		String status = trimOrEmpty(statusFilter);
+
+		StringBuilder assignHql = new StringBuilder(
+				"SELECT T_ID FROM ticket_assigned WHERE LOWER(ENGINEER_NAME) = :uname ");
+		if (!company.isEmpty()) {
+			assignHql.append("AND (ENGINEER_COMPANY = :company OR T_COMPANY = :company) ");
+		}
+		Query aq = currentSession().createQuery(assignHql.toString());
+		aq.setParameter("uname", username.toLowerCase(Locale.ROOT));
+		if (!company.isEmpty()) {
+			aq.setParameter("company", company);
+		}
+		List<String> assignedIds = aq.list();
+		if (assignedIds.isEmpty()) {
+			return new ArrayList<>();
+		}
+
+		StringBuilder tHql = new StringBuilder("FROM ticket WHERE T_ID IN (:ids) ");
+		if (!status.isEmpty()) {
+			tHql.append("AND LOWER(STATUS) = :status ");
+		}
+		if (Boolean.TRUE.equals(vipOnly)) {
+			tHql.append("AND LOWER(VIP_TICKET) = 'yes' ");
+		}
+		tHql.append("ORDER BY T_SRNO DESC");
+
+		Query tq = currentSession().createQuery(tHql.toString());
+		tq.setParameterList("ids", assignedIds);
+		if (!status.isEmpty()) {
+			tq.setParameter("status", status.toLowerCase(Locale.ROOT));
+		}
+		tq.setMaxResults(100);
+		List<ticket> rows = tq.list();
+		List<Map<String, Object>> items = new ArrayList<>(rows.size());
+		for (ticket t : rows) {
+			items.add(toTicketMap(t));
+		}
+		return items;
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> listVipTickets(String statusFilter, MobileUserClaims user) {
+		requireStaffRole(user, "Only support staff or coordinators can view VIP ticket queues");
+		String company = trimOrEmpty(user.getCompany());
+		String status = trimOrEmpty(statusFilter);
+
+		StringBuilder hql = new StringBuilder("FROM ticket WHERE LOWER(VIP_TICKET) = 'yes' ");
+		if (!company.isEmpty()) {
+			hql.append("AND T_COMPANY = :company ");
+		}
+		if (!status.isEmpty()) {
+			hql.append("AND LOWER(STATUS) = :status ");
+		}
+		hql.append("ORDER BY T_SRNO DESC");
+		Query q = currentSession().createQuery(hql.toString());
+		if (!company.isEmpty()) {
+			q.setParameter("company", company);
+		}
+		if (!status.isEmpty()) {
+			q.setParameter("status", status.toLowerCase(Locale.ROOT));
+		}
+		q.setMaxResults(100);
+		List<ticket> rows = q.list();
+		List<Map<String, Object>> items = new ArrayList<>(rows.size());
+		for (ticket t : rows) {
+			items.add(toTicketMap(t));
+		}
+		return items;
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> getTicketActivityLog(String idOrTicketId, MobileUserClaims user) {
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		String tid = resolvedTicketId(t);
+		Query q = currentSession().createQuery(
+				"FROM ticket_activity_log WHERE T_ID = :tid ORDER BY SR_NO DESC");
+		q.setParameter("tid", tid);
+		q.setMaxResults(50);
+		List<ticket_activity_log> rows = q.list();
+		List<Map<String, Object>> items = new ArrayList<>(rows.size());
+		for (ticket_activity_log log : rows) {
+			Map<String, Object> map = new LinkedHashMap<>();
+			map.put("id", log.getSR_NO());
+			map.put("ticketId", nonEmptyOrDefault(log.getT_ID(), tid));
+			map.put("status", nonEmptyOrDefault(log.getSTATUS(), "NA"));
+			map.put("priority", nonEmptyOrDefault(log.getPRIORITY(), "NA"));
+			map.put("severity", nonEmptyOrDefault(log.getSEVERITY(), "NA"));
+			map.put("changedBy", nonEmptyOrDefault(log.getT_CHANGEBY(), "NA"));
+			map.put("roleType", nonEmptyOrDefault(log.getROLE_TYPE(), "NA"));
+			map.put("dateTime", nonEmptyOrDefault(log.getT_DATETIME(), "NA"));
+			map.put("notes1", nonEmptyOrDefault(log.getCHANGE_NOTES1(), ""));
+			map.put("notes2", nonEmptyOrDefault(log.getCHANGE_NOTES2(), ""));
+			items.add(map);
+		}
+		return items;
+	}
+
+	public Map<String, Object> createTicketOnBehalf(
+			String requesterUsername, MobileCreateTicketRequest req, MobileUserClaims actor) {
+		requireStaffRole(actor, "Only support staff or coordinators can raise tickets on behalf of users");
+		String targetUser = trimOrEmpty(requesterUsername);
+		if (targetUser.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"requesterUsername is required");
+		}
+		loginmaster requester = findCompanyUser(targetUser, actor.getCompany());
+		if (requester == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "requester_not_found",
+					"Requester was not found in your company");
+		}
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Ticket payload is required");
+		}
+		String subject = trimOrEmpty(req.getSubject());
+		String description = trimOrEmpty(req.getDescription());
+		if (subject.isEmpty() || description.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"subject and description are required");
+		}
+
+		Integer maxSrNo = (Integer) currentSession()
+				.createQuery("SELECT MAX(T_SRNO) FROM ticket")
+				.uniqueResult();
+		int nextSrNo = maxSrNo == null ? 1 : maxSrNo + 1;
+		String tid = "INC-" + nextSrNo;
+
+		LocalDateTime now = LocalDateTime.now();
+		String dateStr = now.format(TICKET_DATE_FORMAT);
+		String timeStr = now.format(TICKET_TIME_FORMAT);
+		String activityStr = now.format(ACTIVITY_FORMAT);
+
+		ticket t = new ticket();
+		t.setT_SRNO(nextSrNo);
+		t.setT_ID(tid);
+		t.setT_DATE(dateStr);
+		t.setT_RAISE_TIME(timeStr);
+		t.setCURRENT_ACTIVITY_TIME(activityStr);
+		t.setT_REQUESTER(trimOrEmpty(requester.getUSERNAME()));
+		t.setT_REQUESTER_FULLNAME(nonEmptyOrDefault(requester.getFULL_NAME(), requester.getUSERNAME()));
+		t.setT_MAIL(nonEmptyOrDefault(requester.getEMAIL(), ""));
+		t.setT_PHONE(nonEmptyOrDefault(requester.getPHONE(), ""));
+		t.setT_COMPANY(nonEmptyOrDefault(requester.getCOMPANY(), nonEmptyOrDefault(actor.getCompany(), "NA")));
+		t.setT_BRANCH(nonEmptyOrDefault(req.getBranch(), nonEmptyOrDefault(requester.getBRANCH(), "NA")));
+		t.setT_DEPARTMENT(nonEmptyOrDefault(req.getDepartment(), nonEmptyOrDefault(requester.getDEPARTMENT(), "NA")));
+		t.setT_CATEGORY(nonEmptyOrDefault(req.getCategory(), "General"));
+		t.setT_SUBCAT1(nonEmptyOrDefault(req.getSubCategory1(), "NA"));
+		t.setT_SUBCAT2(nonEmptyOrDefault(req.getSubCategory2(), "NA"));
+		t.setT_SUBJECT(subject);
+		t.setT_DESC(description);
+		t.setSTATUS("New");
+		t.setPRIORITY(nonEmptyOrDefault(req.getPriority(), "Medium"));
+		t.setSEVERITY(nonEmptyOrDefault(req.getSeverity(), "Medium"));
+		t.setVIP_TICKET(nonEmptyOrDefault(requester.getVIP_LOGIN(), "No"));
+		t.setREQUEST_MODE("Mobile-OnBehalf");
+		t.setRAISED_BY_USERNAME(actor.getUsername());
+		t.setRAISED_BY_FULLNAME(nonEmptyOrDefault(actor.getFullname(), actor.getUsername()));
+		t.setRAISED_BY_COMPANY(nonEmptyOrDefault(actor.getCompany(), "NA"));
+		currentSession().save(t);
+
+		saveTrackingEntry(t, "New", "Ticket raised on behalf of " + t.getT_REQUESTER_FULLNAME(), activityStr, actor);
+		return toTicketMap(t);
+	}
+
+	public Map<String, Object> reopenTicket(
+			String idOrTicketId, MobileCloseTicketRequest req, MobileUserClaims user) {
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		String currentStatus = trimOrEmpty(t.getSTATUS());
+		if (!"Resolved".equalsIgnoreCase(currentStatus) && !"Closed".equalsIgnoreCase(currentStatus)) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "invalid_ticket_state",
+					"Only Resolved or Closed tickets can be reopened");
+		}
+		String reason = (req == null || trimOrEmpty(req.getReason()).isEmpty())
+				? "Reopened via mobile"
+				: trimOrEmpty(req.getReason());
+		String activityStr = LocalDateTime.now().format(ACTIVITY_FORMAT);
+		String tid = resolvedTicketId(t);
+
+		t.setSTATUS("Re-Open");
+		t.setREOPENED_BY_FULLNAME(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		t.setCURRENT_ACTIVITY_TIME(activityStr);
+		currentSession().update(t);
+
+		ticket_assigned ta = currentSession().get(ticket_assigned.class, tid);
+		if (ta != null) {
+			ta.setT_STATUS("Re-Open");
+			ta.setT_CURRENT_ACTIVITY_TIME(activityStr);
+			currentSession().update(ta);
+		}
+		updateSlaOnStatusChange(tid, "Work In Progress", activityStr);
+		saveTrackingEntry(t, "Re-Open", "Ticket reopened: " + reason, activityStr, user);
+		return getTicketDetail(tid, user);
+	}
+
+	public Map<String, Object> uploadTicketAttachment(
+			String idOrTicketId, MultipartFile file, MobileUserClaims user) {
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		if (file == null || file.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_file", "A non-empty file is required");
+		}
+		String original = trimOrEmpty(file.getOriginalFilename());
+		String leaf = Paths.get(original.isEmpty() ? "attachment.bin" : original).getFileName().toString();
+		String safeName = resolvedTicketId(t) + "_" + leaf.replaceAll("[^A-Za-z0-9._-]", "_");
+		try {
+			Files.createDirectories(uploadRoot);
+			Path dest = uploadRoot.resolve(safeName).normalize();
+			if (!dest.startsWith(uploadRoot)) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_filename", "Invalid file name");
+			}
+			Files.copy(file.getInputStream(), dest, StandardCopyOption.REPLACE_EXISTING);
+		} catch (IOException ex) {
+			throw new MobileApiException(HttpStatus.INTERNAL_SERVER_ERROR, "file_save_error",
+					"Failed to save ticket attachment");
+		}
+		t.setT_ATTACH_NAME(safeName);
+		t.setCURRENT_ACTIVITY_TIME(LocalDateTime.now().format(ACTIVITY_FORMAT));
+		currentSession().update(t);
+		return toTicketMap(t);
+	}
+
+	@Transactional(readOnly = true)
+	public MobileDocumentService.MobileFileResource downloadTicketAttachment(
+			String idOrTicketId, MobileUserClaims user) {
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		String stored = trimOrEmpty(t.getT_ATTACH_NAME());
+		if (stored.isEmpty() || "NA".equalsIgnoreCase(stored)) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "file_not_found",
+					"No attachment is stored for this ticket");
+		}
+		String leaf = Paths.get(stored).getFileName().toString();
+		Path resolved = uploadRoot.resolve(leaf).normalize();
+		if (!resolved.startsWith(uploadRoot) || !Files.exists(resolved) || !Files.isRegularFile(resolved)) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "file_not_found",
+					"Attachment file not found on server storage");
+		}
+		try {
+			long length = Files.size(resolved);
+			InputStreamResource resource = new InputStreamResource(Files.newInputStream(resolved));
+			return new MobileDocumentService.MobileFileResource(resolved.getFileName().toString(), length, resource);
+		} catch (IOException ex) {
+			throw new MobileApiException(HttpStatus.INTERNAL_SERVER_ERROR, "file_read_error",
+					"Failed to read ticket attachment");
+		}
 	}
 
 	private ticket_tracking saveTrackingEntry(

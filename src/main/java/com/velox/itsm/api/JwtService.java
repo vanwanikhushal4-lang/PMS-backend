@@ -90,6 +90,7 @@ public class JwtService {
 				.claim("designation", user.getDesignation())
 				.claim("branch", user.getBranch())
 				.claim("department", user.getDepartment())
+				.claim("group", user.getGroup())
 				.claim("permissions", user.getPermissions())
 				.signWith(signingKey, SignatureAlgorithm.HS256)
 				.compact();
@@ -122,6 +123,7 @@ public class JwtService {
 				claims.get("designation", String.class),
 				claims.get("branch", String.class),
 				claims.get("department", String.class),
+				claims.get("group", String.class),
 				permissions);
 	}
 

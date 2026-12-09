@@ -16,6 +16,7 @@ public final class MobileUserClaims {
 	private final String designation;
 	private final String branch;
 	private final String department;
+	private final String group;
 	private final List<String> permissions;
 
 	public MobileUserClaims(
@@ -28,6 +29,20 @@ public final class MobileUserClaims {
 			String branch,
 			String department,
 			List<String> permissions) {
+		this(username, fullname, role, company, companyCode, designation, branch, department, "", permissions);
+	}
+
+	public MobileUserClaims(
+			String username,
+			String fullname,
+			String role,
+			String company,
+			String companyCode,
+			String designation,
+			String branch,
+			String department,
+			String group,
+			List<String> permissions) {
 		this.username = username;
 		this.fullname = fullname;
 		this.role = role;
@@ -36,6 +51,7 @@ public final class MobileUserClaims {
 		this.designation = designation;
 		this.branch = branch;
 		this.department = department;
+		this.group = group == null ? "" : group;
 		this.permissions = permissions == null
 				? Collections.emptyList()
 				: Collections.unmodifiableList(permissions);
@@ -71,6 +87,10 @@ public final class MobileUserClaims {
 
 	public String getDepartment() {
 		return department;
+	}
+
+	public String getGroup() {
+		return group;
 	}
 
 	public List<String> getPermissions() {

@@ -80,6 +80,10 @@ public class MobileAuthController {
 				: "OFF";
 
 		List<String> permissions = parsePermissions(auth.optString("SIDEBARSCOPE", ""));
+		String group = trimOrEmpty(auth.optString("GROUP", ""));
+		if ("NA".equalsIgnoreCase(group)) {
+			group = "";
+		}
 		MobileUserClaims claims = new MobileUserClaims(
 				auth.optString("USERNAME", username),
 				auth.optString("FULLNAME", ""),
@@ -89,6 +93,7 @@ public class MobileAuthController {
 				auth.optString("DESIGNATION", ""),
 				auth.optString("BRANCH", ""),
 				auth.optString("DEPARTMENT", ""),
+				group,
 				permissions);
 
 		if (mfaType != null && !"OFF".equalsIgnoreCase(mfaType)) {
@@ -150,6 +155,7 @@ public class MobileAuthController {
 		body.put("companyCode", claims.getCompanyCode());
 		body.put("branch", claims.getBranch());
 		body.put("department", claims.getDepartment());
+		body.put("group", claims.getGroup());
 		body.put("permissions", claims.getPermissions());
 		return noStore(HttpStatus.OK, body);
 	}

@@ -1,5 +1,11 @@
 package com.velox.itsm.api;
 
+import static com.velox.itsm.api.MobileAdminSupport.deletedId;
+import static com.velox.itsm.api.MobileAdminSupport.nextId;
+import static com.velox.itsm.api.MobileAdminSupport.optField;
+import static com.velox.itsm.api.MobileAdminSupport.reqField;
+import static com.velox.itsm.api.MobileAdminSupport.requireEntity;
+
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -16,8 +22,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.velox.itsm.model.DaywiseTask;
+import com.velox.itsm.model.MainTaskDetails;
 import com.velox.itsm.model.ProjectData;
+import com.velox.itsm.model.ProjectNameMaster;
 import com.velox.itsm.model.ReviseDateHistory;
+import com.velox.itsm.model.TEAM_MASTER;
 import com.velox.itsm.model.Update_Todays_Progress;
 import com.velox.itsm.model.loginmaster;
 
@@ -549,6 +558,412 @@ public class MobilePmsService {
 		task.setTaskUpdateDate(LocalDateTime.now().format(TASK_UPDATE_FORMAT));
 		currentSession().update(task);
 		return toTaskMap(task);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getProjectDetail(int projectId, MobileUserClaims user) {
+		ProjectData pd = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
+		String fullname = requireFullname(user);
+		if (!isPrivilegedRole(user.getRole()) && !fullname.equals(pd.getSUBMITTEDBY())) {
+			Query accessCheck = currentSession().createQuery(
+					"SELECT count(SR_NO) FROM DaywiseTask WHERE CUSTOMERNAME = :customer "
+							+ "AND PRODUCTSUIT = :suite AND PRODUCTTOOL = :tool "
+							+ "AND (DEVELOPER_NAME = :fullname OR ASSIGNBY = :fullname "
+							+ "OR TEAM_LEADER = :fullname OR MANAGER_NAME = :fullname OR TESTER_NAME = :fullname)");
+			accessCheck.setParameter("customer", trimOrEmpty(pd.getCUSTOMERNAME()));
+			accessCheck.setParameter("suite", trimOrEmpty(pd.getPRODUCTSUIT()));
+			accessCheck.setParameter("tool", trimOrEmpty(pd.getPRODUCTTOOL()));
+			accessCheck.setParameter("fullname", fullname);
+			Number linkedCount = (Number) accessCheck.uniqueResult();
+			if (linkedCount == null || linkedCount.longValue() == 0L) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"You do not have access to this project");
+			}
+		}
+
+		Query taskQuery = currentSession().createQuery(
+				"FROM DaywiseTask WHERE CUSTOMERNAME = :customer AND PRODUCTSUIT = :suite "
+						+ "AND PRODUCTTOOL = :tool ORDER BY SR_NO DESC");
+		taskQuery.setParameter("customer", trimOrEmpty(pd.getCUSTOMERNAME()));
+		taskQuery.setParameter("suite", trimOrEmpty(pd.getPRODUCTSUIT()));
+		taskQuery.setParameter("tool", trimOrEmpty(pd.getPRODUCTTOOL()));
+		List<DaywiseTask> tasks = taskQuery.list();
+
+		ProjectSummary summary = new ProjectSummary(
+				nonEmptyOrDefault(pd.getCUSTOMERNAME(), "General"),
+				nonEmptyOrDefault(pd.getPRODUCTSUIT(), "NA"),
+				nonEmptyOrDefault(pd.getPRODUCTTOOL(), "NA"),
+				pd.getFUNCTION_NAME());
+		summary.attachProjectData(pd);
+		for (DaywiseTask t : tasks) {
+			summary.recordTask(t.getSTATUS());
+		}
+		Map<String, Object> detail = summary.toMap();
+		detail.put("tasks", toTaskMaps(tasks));
+		return detail;
+	}
+
+	public Map<String, Object> deleteProject(int projectId, MobileUserClaims user) {
+		if (!isPrivilegedRole(user.getRole())) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only Admin, MD, or Head_Projects can delete projects");
+		}
+		ProjectData pd = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
+		currentSession().delete(pd);
+		return deletedId(projectId);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> listProjectCatalog(String productSuit, String securitySolution) {
+		StringBuilder hql = new StringBuilder("FROM ProjectNameMaster WHERE 1=1 ");
+		if (!isBlank(productSuit)) {
+			hql.append("AND PRODUCT_SUIT = :suite ");
+		}
+		if (!isBlank(securitySolution)) {
+			hql.append("AND SECURITY_SOLTION = :solution ");
+		}
+		hql.append("ORDER BY SR_NO DESC");
+		Query query = currentSession().createQuery(hql.toString());
+		if (!isBlank(productSuit)) {
+			query.setParameter("suite", productSuit.trim());
+		}
+		if (!isBlank(securitySolution)) {
+			query.setParameter("solution", securitySolution.trim());
+		}
+		List<ProjectNameMaster> rows = query.list();
+		List<Map<String, Object>> out = new ArrayList<>(rows.size());
+		for (ProjectNameMaster row : rows) {
+			Map<String, Object> map = new LinkedHashMap<>();
+			map.put("id", row.getSR_NO());
+			map.put("productSuit", nonEmptyOrDefault(row.getPRODUCT_SUIT(), "NA"));
+			map.put("securitySolution", nonEmptyOrDefault(row.getSECURITY_SOLTION(), "NA"));
+			map.put("projectName", nonEmptyOrDefault(row.getPROJECT_NAME(), "NA"));
+			out.add(map);
+		}
+		return out;
+	}
+
+	public Map<String, Object> createProjectCatalog(Map<String, Object> body, MobileUserClaims user) {
+		if (!isPrivilegedRole(user.getRole()) && !"Implementor".equalsIgnoreCase(trimOrEmpty(user.getRole()))) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only Admin, MD, Head_Projects, or Implementor can add project catalog items");
+		}
+		String productSuit = reqField(body, "productSuit");
+		String securitySolution = reqField(body, "securitySolution");
+		String projectName = reqField(body, "projectName");
+
+		Query dup = currentSession().createQuery(
+				"FROM ProjectNameMaster WHERE PRODUCT_SUIT = :suite AND SECURITY_SOLTION = :sol AND PROJECT_NAME = :name");
+		dup.setParameter("suite", productSuit);
+		dup.setParameter("sol", securitySolution);
+		dup.setParameter("name", projectName);
+		dup.setMaxResults(1);
+		if (!dup.list().isEmpty()) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "duplicate_record",
+					"Project catalog entry already exists");
+		}
+
+		int id = nextId(currentSession(), "ProjectNameMaster", "SR_NO");
+		ProjectNameMaster item = new ProjectNameMaster();
+		item.setSR_NO(id);
+		item.setPRODUCT_SUIT(productSuit);
+		item.setSECURITY_SOLTION(securitySolution);
+		item.setPROJECT_NAME(projectName);
+		currentSession().save(item);
+
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("id", item.getSR_NO());
+		map.put("productSuit", item.getPRODUCT_SUIT());
+		map.put("securitySolution", item.getSECURITY_SOLTION());
+		map.put("projectName", item.getPROJECT_NAME());
+		return map;
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> listTeams(String productSuit, String solution) {
+		StringBuilder hql = new StringBuilder("FROM TEAM_MASTER WHERE 1=1 ");
+		if (!isBlank(productSuit)) {
+			hql.append("AND PRODUCT_SUIT = :suite ");
+		}
+		if (!isBlank(solution)) {
+			hql.append("AND SOLUTION = :sol ");
+		}
+		hql.append("ORDER BY SR_NO DESC");
+		Query query = currentSession().createQuery(hql.toString());
+		if (!isBlank(productSuit)) {
+			query.setParameter("suite", productSuit.trim());
+		}
+		if (!isBlank(solution)) {
+			query.setParameter("sol", solution.trim());
+		}
+		List<TEAM_MASTER> rows = query.list();
+		List<Map<String, Object>> out = new ArrayList<>(rows.size());
+		for (TEAM_MASTER tm : rows) {
+			out.add(toTeamMap(tm));
+		}
+		return out;
+	}
+
+	public Map<String, Object> createTeam(Map<String, Object> body, MobileUserClaims user) {
+		if (!isPrivilegedRole(user.getRole()) && !"Implementor".equalsIgnoreCase(trimOrEmpty(user.getRole()))) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only Admin, MD, Head_Projects, or Implementor can configure PMS teams");
+		}
+		String productSuit = reqField(body, "productSuit");
+		String solution = reqField(body, "solution");
+		String functionalHead = reqField(body, "functionalHead");
+		String teamLeader = reqField(body, "teamLeader");
+
+		TEAM_MASTER tm = new TEAM_MASTER();
+		tm.setSR_NO(nextId(currentSession(), "TEAM_MASTER", "SR_NO"));
+		tm.setPRODUCT_SUIT(productSuit);
+		tm.setSOLUTION(solution);
+		tm.setF_HEAD(functionalHead);
+		tm.setAM_DM(optField(body, "amDm", functionalHead));
+		tm.setTEAM_LEADER(teamLeader);
+		tm.setPHASE(optField(body, "phase", "Implementation"));
+		tm.setSOL_ID(optField(body, "solutionId", "NA"));
+		currentSession().save(tm);
+		return toTeamMap(tm);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> listMainTasks(String tNo, MobileUserClaims user) {
+		String fullname = requireFullname(user);
+		StringBuilder hql = new StringBuilder("FROM MainTaskDetails WHERE 1=1 ");
+		if (!isBlank(tNo)) {
+			hql.append("AND T_NO = :tNo ");
+		}
+		if (!isPrivilegedRole(user.getRole()) && !"Implementor".equalsIgnoreCase(trimOrEmpty(user.getRole()))) {
+			hql.append("AND (DEVELOPER_NAME = :fullname OR TEAM_LEADER = :fullname OR MANAGER_NAME = :fullname) ");
+		}
+		hql.append("ORDER BY SR_NO DESC");
+		Query query = currentSession().createQuery(hql.toString());
+		if (!isBlank(tNo)) {
+			query.setParameter("tNo", tNo.trim());
+		}
+		if (hql.indexOf(":fullname") >= 0) {
+			query.setParameter("fullname", fullname);
+		}
+		List<MainTaskDetails> rows = query.list();
+		List<Map<String, Object>> out = new ArrayList<>(rows.size());
+		for (MainTaskDetails mt : rows) {
+			out.add(toMainTaskMap(mt));
+		}
+		return out;
+	}
+
+	public Map<String, Object> createMainTask(Map<String, Object> body, MobileUserClaims user) {
+		MainTaskDetails mt = new MainTaskDetails();
+		mt.setSR_NO(nextId(currentSession(), "MainTaskDetails", "SR_NO"));
+		mt.setT_NO(optField(body, "tNo", "MT-" + System.currentTimeMillis()));
+		mt.setFUNCTION_NAME(reqField(body, "functionName"));
+		mt.setMODULE_NAME(reqField(body, "moduleName"));
+		mt.setRESPONSIBILITY(optField(body, "responsibility", "Developer"));
+		mt.setMANAGER_NAME(optField(body, "managerName", requireFullname(user)));
+		mt.setTEAM_LEADER(optField(body, "teamLeader", requireFullname(user)));
+		mt.setDEVELOPER_NAME(optField(body, "developerName", requireFullname(user)));
+		mt.setSTART_DATE(optField(body, "startDate", ""));
+		mt.setEND_DATE(optField(body, "endDate", ""));
+		mt.setREMARK(optField(body, "remark", "NA"));
+		mt.setDESCRIPTION(optField(body, "description", mt.getMODULE_NAME()));
+		mt.setSTATUS(optField(body, "status", "Pending"));
+		currentSession().save(mt);
+		return toMainTaskMap(mt);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> listTimesheets(
+			MobileUserClaims user, String scope, String date, String taskId) {
+		String fullname = requireFullname(user);
+		boolean privileged = isPrivilegedRole(user.getRole()) || "HR".equalsIgnoreCase(trimOrEmpty(user.getRole()));
+		String normalizedScope = isBlank(scope) ? "mine" : scope.trim().toLowerCase(Locale.ROOT);
+
+		StringBuilder hql = new StringBuilder("FROM Update_Todays_Progress WHERE 1=1 ");
+		if ("mine".equals(normalizedScope) || !privileged) {
+			hql.append("AND FULL_NAME = :fullname ");
+		}
+		if (!isBlank(date)) {
+			hql.append("AND DATE = :date ");
+		}
+		if (!isBlank(taskId)) {
+			hql.append("AND TASK_ID = :taskId ");
+		}
+		hql.append("ORDER BY SR_NO DESC");
+
+		Query query = currentSession().createQuery(hql.toString());
+		if (hql.indexOf(":fullname") >= 0) {
+			query.setParameter("fullname", fullname);
+		}
+		if (!isBlank(date)) {
+			query.setParameter("date", date.trim());
+		}
+		if (!isBlank(taskId)) {
+			query.setParameter("taskId", taskId.trim());
+		}
+		query.setMaxResults(100);
+		List<Update_Todays_Progress> rows = query.list();
+		List<Map<String, Object>> out = new ArrayList<>(rows.size());
+		for (Update_Todays_Progress row : rows) {
+			out.add(toWorkLogMap(row));
+		}
+		return out;
+	}
+
+	public Map<String, Object> submitTimesheet(Map<String, Object> body, MobileUserClaims user) {
+		String progress = reqField(body, "progress");
+		String taskId = optField(body, "taskId", "GENERAL");
+		String date = optField(body, "date", LocalDateTime.now().format(PROGRESS_DATE_FORMAT));
+
+		Update_Todays_Progress log = new Update_Todays_Progress();
+		log.setTASK_ID(taskId);
+		log.setFUNCTION_NAME(optField(body, "functionName", "General"));
+		log.setMODULE_NAME(optField(body, "moduleName", "General"));
+		log.setCUSTOMER_NAME(optField(body, "customerName", "NA"));
+		log.setPRODUCT_NAME(optField(body, "productSuite", "NA"));
+		log.setPRODUCT_SUITE(optField(body, "productTool", "NA"));
+		log.setTASK_DESC(optField(body, "taskDesc", progress));
+		log.setDATE(date);
+		log.setTODAYS_PROGRESS(progress);
+		log.setFULL_NAME(requireFullname(user));
+		log.setTASK_TYPE(optField(body, "taskType", "General"));
+		log.setSTATUS(optField(body, "status", "In Progress"));
+		currentSession().save(log);
+		return toWorkLogMap(log);
+	}
+
+	public Map<String, Object> updateTaskStatus(int taskId, Map<String, Object> body, MobileUserClaims user) {
+		String newStatus = reqField(body, "status");
+		DaywiseTask task = requireAuthorizedTask(taskId, user);
+		String fullname = requireFullname(user);
+		if (!isPrivilegedRole(user.getRole())
+				&& !canManageTask(task, user)
+				&& !fullname.equals(task.getDEVELOPER_NAME())) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"You cannot update the status of this task");
+		}
+		LocalDateTime now = LocalDateTime.now();
+		task.setSTATUS(newStatus);
+		String remark = optField(body, "remark", "");
+		if (!remark.isEmpty()) {
+			task.setREMARK(remark);
+		}
+		task.setTaskUpdateDate(now.format(TASK_UPDATE_FORMAT));
+		currentSession().update(task);
+
+		String note = remark.isEmpty() ? ("Status changed to " + newStatus) : remark;
+		currentSession().save(buildProgressEntry(task, fullname, now.format(PROGRESS_DATE_FORMAT), note, newStatus));
+		return toTaskMap(task);
+	}
+
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> bulkRequestDateRevision(Map<String, Object> body, MobileUserClaims user) {
+		List<Integer> taskIds = extractIntIds(body == null ? null : body.get("taskIds"));
+		String startDate = optField(body, "startDate", "");
+		String endDate = reqField(body, "endDate");
+		String reason = reqField(body, "reason");
+		List<Map<String, Object>> updated = new ArrayList<>();
+		MobileDateRequestDto dto = new MobileDateRequestDto();
+		dto.setStartDate(startDate);
+		dto.setEndDate(endDate);
+		dto.setReason(reason);
+		for (Integer id : taskIds) {
+			updated.add(requestDateRevision(id, dto, user));
+		}
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("updatedCount", updated.size());
+		result.put("tasks", updated);
+		return result;
+	}
+
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> bulkDecideDateRevision(Map<String, Object> body, MobileUserClaims user) {
+		List<Integer> taskIds = extractIntIds(body == null ? null : body.get("taskIds"));
+		String decision = optField(body, "decision", "approve");
+		String reason = optField(body, "reason", "");
+		List<Map<String, Object>> updated = new ArrayList<>();
+		MobileDateDecisionRequest dto = new MobileDateDecisionRequest();
+		dto.setDecision(decision);
+		dto.setReason(reason);
+		for (Integer id : taskIds) {
+			updated.add(decideDateRevision(id, dto, user));
+		}
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("updatedCount", updated.size());
+		result.put("tasks", updated);
+		return result;
+	}
+
+	public Map<String, Object> deleteTask(int taskId, MobileUserClaims user) {
+		DaywiseTask task = requireAuthorizedTask(taskId, user);
+		if (!canManageTask(task, user)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only a manager, team leader, assigner, or admin can delete tasks");
+		}
+		currentSession().delete(task);
+		return deletedId(taskId);
+	}
+
+	private static List<Integer> extractIntIds(Object rawIds) {
+		if (!(rawIds instanceof List<?>)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"taskIds list is required");
+		}
+		List<?> rawList = (List<?>) rawIds;
+		if (rawList.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"taskIds list cannot be empty");
+		}
+		List<Integer> ids = new ArrayList<>(rawList.size());
+		for (Object item : rawList) {
+			if (item instanceof Number) {
+				ids.add(((Number) item).intValue());
+			} else if (item != null) {
+				try {
+					ids.add(Integer.parseInt(item.toString().trim()));
+				} catch (NumberFormatException ex) {
+					throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+							"All taskIds must be integers");
+				}
+			}
+		}
+		return ids;
+	}
+
+	private static Map<String, Object> toTeamMap(TEAM_MASTER tm) {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("id", tm.getSR_NO());
+		map.put("productSuit", nonEmptyOrDefault(tm.getPRODUCT_SUIT(), "NA"));
+		map.put("solution", nonEmptyOrDefault(tm.getSOLUTION(), "NA"));
+		map.put("functionalHead", nonEmptyOrDefault(tm.getF_HEAD(), "NA"));
+		map.put("amDm", nonEmptyOrDefault(tm.getAM_DM(), "NA"));
+		map.put("teamLeader", nonEmptyOrDefault(tm.getTEAM_LEADER(), "NA"));
+		map.put("phase", nonEmptyOrDefault(tm.getPHASE(), "NA"));
+		map.put("solutionId", nonEmptyOrDefault(tm.getSOL_ID(), "NA"));
+		return map;
+	}
+
+	private static Map<String, Object> toMainTaskMap(MainTaskDetails mt) {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("id", mt.getSR_NO());
+		map.put("tNo", nonEmptyOrDefault(mt.getT_NO(), "NA"));
+		map.put("functionName", nonEmptyOrDefault(mt.getFUNCTION_NAME(), "NA"));
+		map.put("moduleName", nonEmptyOrDefault(mt.getMODULE_NAME(), "NA"));
+		map.put("responsibility", nonEmptyOrDefault(mt.getRESPONSIBILITY(), "NA"));
+		map.put("managerName", nonEmptyOrDefault(mt.getMANAGER_NAME(), "NA"));
+		map.put("teamLeader", nonEmptyOrDefault(mt.getTEAM_LEADER(), "NA"));
+		map.put("developerName", nonEmptyOrDefault(mt.getDEVELOPER_NAME(), "NA"));
+		map.put("startDate", nonEmptyOrDefault(mt.getSTART_DATE(), ""));
+		map.put("endDate", nonEmptyOrDefault(mt.getEND_DATE(), ""));
+		map.put("status", nonEmptyOrDefault(mt.getSTATUS(), "NA"));
+		map.put("remark", nonEmptyOrDefault(mt.getREMARK(), ""));
+		map.put("description", nonEmptyOrDefault(mt.getDESCRIPTION(), ""));
+		return map;
 	}
 
 	private static boolean canManageTask(DaywiseTask task, MobileUserClaims user) {

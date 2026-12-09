@@ -8,7 +8,9 @@ import javax.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -133,6 +135,73 @@ public class MobileTaskController {
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		return noStore(pmsService.decideDateRevision(taskId, body, user));
+	}
+
+	@GetMapping("/main-tasks")
+	public ResponseEntity<Map<String, Object>> listMainTasks(
+			@RequestParam(value = "tNo", required = false) String tNo,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okItems(pmsService.listMainTasks(tNo, user));
+	}
+
+	@PostMapping("/main-tasks")
+	public ResponseEntity<Map<String, Object>> createMainTask(
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.createdData("Main task created", pmsService.createMainTask(body, user));
+	}
+
+	@GetMapping("/timesheets")
+	public ResponseEntity<Map<String, Object>> listTimesheets(
+			@RequestParam(value = "scope", required = false) String scope,
+			@RequestParam(value = "date", required = false) String date,
+			@RequestParam(value = "taskId", required = false) String taskId,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okItems(pmsService.listTimesheets(user, scope, date, taskId));
+	}
+
+	@PostMapping("/timesheets")
+	public ResponseEntity<Map<String, Object>> submitTimesheet(
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.createdData("Progress logged", pmsService.submitTimesheet(body, user));
+	}
+
+	@PatchMapping("/{id}/status")
+	public ResponseEntity<Map<String, Object>> updateStatus(
+			@PathVariable("id") int taskId,
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(pmsService.updateTaskStatus(taskId, body, user));
+	}
+
+	@PostMapping("/bulk-date-request")
+	public ResponseEntity<Map<String, Object>> bulkRequestDate(
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(pmsService.bulkRequestDateRevision(body, user));
+	}
+
+	@PostMapping("/bulk-date-approve")
+	public ResponseEntity<Map<String, Object>> bulkApproveDate(
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(pmsService.bulkDecideDateRevision(body, user));
+	}
+
+	@DeleteMapping("/{id}")
+	public ResponseEntity<Map<String, Object>> delete(
+			@PathVariable("id") int taskId,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okMessage("Task deleted", pmsService.deleteTask(taskId, user));
 	}
 
 	private static <T> ResponseEntity<T> noStore(T body) {

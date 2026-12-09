@@ -1,5 +1,10 @@
 package com.velox.itsm.api;
 
+import static com.velox.itsm.api.MobileAdminSupport.nextId;
+import static com.velox.itsm.api.MobileAdminSupport.optField;
+import static com.velox.itsm.api.MobileAdminSupport.reqField;
+import static com.velox.itsm.api.MobileAdminSupport.requireEntity;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -220,6 +225,141 @@ public class MobileDocumentService {
 		kom.setStatus("Scheduled");
 		currentSession().save(kom);
 		return toKickoffMap(kom);
+	}
+
+	public Map<String, Object> createRequirement(Map<String, Object> body, MobileUserClaims user) {
+		String poNumber = reqField(body, "poNumber");
+		String productSuit = reqField(body, "productSuit");
+		String securityTool = reqField(body, "securityTool");
+		String functionName = optField(body, "functionName", "Implementation");
+
+		int srNo = nextId(currentSession(), "requirementDocument", "SR_NO");
+		requirementDocument rd = new requirementDocument();
+		rd.setSR_NO(srNo);
+		rd.setRd_id(optField(body, "rdId", "RD-" + srNo));
+		rd.setPOnumber(poNumber);
+		rd.setProductSuitName(productSuit);
+		rd.setSecurityTool(securityTool);
+		rd.setProductManager(optField(body, "productManager", nonEmptyOrDefault(user.getFullname(), user.getUsername())));
+		rd.setFunctionName(functionName);
+		rd.setDesignation(optField(body, "designation", "NA"));
+		rd.setUserName(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		rd.setUserId(nonEmptyOrDefault(user.getUsername(), "NA"));
+		rd.setDescription(optField(body, "description", ""));
+		rd.setAddrowdetails(optField(body, "addRowDetails", ""));
+		rd.setRdNote(optField(body, "note", ""));
+		rd.setDate(LocalDate.now().format(DATE_FORMAT));
+		rd.setRDStatus("RD Pending For Approval");
+		currentSession().save(rd);
+		return toRequirementMap(rd);
+	}
+
+	public Map<String, Object> siReviewRequirement(int id, MobileDocumentReviewRequest req, MobileUserClaims user) {
+		requireSiReviewer(user);
+		requirementDocument rd = requireEntity(currentSession(), requirementDocument.class, id,
+				"Requirement document not found");
+		String decision = parseDecision(req);
+		if ("approve".equals(decision)) {
+			rd.setRDStatus("RD Approved By SI");
+		} else {
+			String reason = requireRejectReason(req);
+			rd.setRDStatus("RD Rejected By SI");
+			rd.setRdNote(reason);
+		}
+		currentSession().update(rd);
+		return toRequirementMap(rd);
+	}
+
+	public Map<String, Object> createUnderstanding(Map<String, Object> body, MobileUserClaims user) {
+		String poNumber = reqField(body, "poNumber");
+		String productSuite = reqField(body, "productSuite");
+		String securityTool = reqField(body, "securityTool");
+
+		int srNo = nextId(currentSession(), "UnderstandingDoc", "SR_NO");
+		UnderstandingDoc ud = new UnderstandingDoc();
+		ud.setSR_NO(srNo);
+		ud.setUd_id(optField(body, "udId", "UD-" + srNo));
+		ud.setRd_id(optField(body, "rdId", "NA"));
+		ud.setPOnumber(poNumber);
+		ud.setProductSuite(productSuite);
+		ud.setSecurityTool(securityTool);
+		ud.setProductManager(optField(body, "productManager", nonEmptyOrDefault(user.getFullname(), user.getUsername())));
+		ud.setFunctionName(optField(body, "functionName", "Implementation"));
+		ud.setDesignation(optField(body, "designation", "NA"));
+		ud.setUsername(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		ud.setUserID(nonEmptyOrDefault(user.getUsername(), "NA"));
+		ud.setDescription(optField(body, "description", ""));
+		ud.setNewRow(optField(body, "newRow", ""));
+		ud.setTeam_Leader(optField(body, "teamLeader", "NA"));
+		ud.setDevelopers(optField(body, "developers", "NA"));
+		ud.setUdNote(optField(body, "udNote", ""));
+		ud.setRdNote(optField(body, "rdNote", ""));
+		ud.setProjectDesc(optField(body, "projectDesc", ""));
+		ud.setProjectObj(optField(body, "projectObj", ""));
+		ud.setProject_Scope(optField(body, "projectScope", ""));
+		ud.setFunction_Requirement(optField(body, "functionalRequirement", ""));
+		ud.setNonFunction_Requirement(optField(body, "nonFunctionalRequirement", ""));
+		ud.setTechnical_Requirement(optField(body, "technicalRequirement", ""));
+		ud.setProject_startDate(optField(body, "projectStartDate", ""));
+		ud.setProject_endDate(optField(body, "projectEndDate", ""));
+		ud.setDate(LocalDate.now().format(DATE_FORMAT));
+		ud.setUDStatus("UD Pending For Approval");
+		currentSession().save(ud);
+		return toUnderstandingMap(ud);
+	}
+
+	public Map<String, Object> siReviewUnderstanding(int id, MobileDocumentReviewRequest req, MobileUserClaims user) {
+		requireSiReviewer(user);
+		UnderstandingDoc ud = requireEntity(currentSession(), UnderstandingDoc.class, id,
+				"Understanding document not found");
+		String decision = parseDecision(req);
+		if ("approve".equals(decision)) {
+			ud.setUDStatus("UD Approved By SI");
+		} else {
+			String reason = requireRejectReason(req);
+			ud.setUDStatus("UD Rejected By SI");
+			ud.setUdNote(reason);
+		}
+		currentSession().update(ud);
+		return toUnderstandingMap(ud);
+	}
+
+	@Transactional(readOnly = true)
+	public Map<String, Object> getKickoff(int id) {
+		ProjectKickOfMeeting kom = requireEntity(currentSession(), ProjectKickOfMeeting.class, id,
+				"Kickoff meeting not found");
+		return toKickoffMap(kom);
+	}
+
+	public Map<String, Object> updateKickoffStatus(int id, Map<String, Object> body, MobileUserClaims user) {
+		String status = reqField(body, "status");
+		ProjectKickOfMeeting kom = requireEntity(currentSession(), ProjectKickOfMeeting.class, id,
+				"Kickoff meeting not found");
+		kom.setStatus(status);
+		String newDate = optField(body, "date", "");
+		if (!newDate.isEmpty()) {
+			kom.setDate(newDate);
+		}
+		String link = optField(body, "generatedLink", "");
+		if (!link.isEmpty()) {
+			kom.setGeneratedLink(link);
+		}
+		currentSession().update(kom);
+		return toKickoffMap(kom);
+	}
+
+	private static void requireSiReviewer(MobileUserClaims user) {
+		String role = trimOrEmpty(user.getRole());
+		boolean allowed = "Admin".equalsIgnoreCase(role)
+				|| "MD".equalsIgnoreCase(role)
+				|| "Head_Projects".equalsIgnoreCase(role)
+				|| "Implementor".equalsIgnoreCase(role)
+				|| "SI".equalsIgnoreCase(role)
+				|| "Project_Manager".equalsIgnoreCase(role);
+		if (!allowed) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Your role is not authorized to perform SI review");
+		}
 	}
 
 	public Map<String, Object> uploadRequirementFile(int id, String slot, MultipartFile file) {

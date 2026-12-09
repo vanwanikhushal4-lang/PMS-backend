@@ -15,6 +15,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.velox.itsm.model.categorymaster;
+import com.velox.itsm.model.company_code_master;
+import com.velox.itsm.model.companynames;
+import com.velox.itsm.model.servicecataloguemaster;
+import com.velox.itsm.model.subjectmaster;
 
 /**
  * Provides master dropdown lists from scm7 tables for PMS and Helpdesk mobile forms.
@@ -166,6 +170,131 @@ public class MobileMasterService {
 		result.put("branches", new ArrayList<>(branches));
 		result.put("departments", new ArrayList<>(departments));
 		return result;
+	}
+
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> getCompanies() {
+		List<companynames> companies = currentSession()
+				.createQuery("FROM companynames ORDER BY C_NAME ASC")
+				.list();
+		List<company_code_master> codes = currentSession()
+				.createQuery("FROM company_code_master ORDER BY COMPANY_NAME ASC")
+				.list();
+		Map<String, String> codeByName = new LinkedHashMap<>();
+		for (company_code_master cc : codes) {
+			if (!trimOrEmpty(cc.getCOMPANY_NAME()).isEmpty()) {
+				codeByName.put(cc.getCOMPANY_NAME().trim().toLowerCase(Locale.ROOT), trimOrEmpty(cc.getCOMPANY_CODE()));
+			}
+		}
+		List<Map<String, Object>> items = new ArrayList<>();
+		for (companynames c : companies) {
+			String name = trimOrEmpty(c.getC_NAME());
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", c.getC_ID());
+			row.put("companyName", name);
+			row.put("companyCode", codeByName.getOrDefault(name.toLowerCase(Locale.ROOT), ""));
+			items.add(row);
+		}
+		return items;
+	}
+
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getOrgOptions(MobileUserClaims user, String companyParam) {
+		String company = trimOrEmpty(companyParam).isEmpty() ? trimOrEmpty(user.getCompany()) : trimOrEmpty(companyParam);
+		Set<String> branches = queryCompanyOrAll(
+				"SELECT DISTINCT B_NAME FROM sitenames WHERE COMPANYNAME = :company ORDER BY B_NAME ASC",
+				"SELECT DISTINCT B_NAME FROM sitenames ORDER BY B_NAME ASC",
+				company);
+		Set<String> designations = queryCompanyOrAll(
+				"SELECT DISTINCT DESIGNATION FROM designationmaster WHERE COMPANY = :company ORDER BY DESIGNATION ASC",
+				"SELECT DISTINCT DESIGNATION FROM designationmaster ORDER BY DESIGNATION ASC",
+				company);
+		Set<String> departments = new LinkedHashSet<>();
+		addNonEmpty(departments, currentSession()
+				.createQuery("SELECT DISTINCT DEPARTMENT FROM departmentnames ORDER BY DEPARTMENT ASC")
+				.list());
+		Set<String> groups = queryCompanyOrAll(
+				"SELECT DISTINCT GROUP_NAME FROM Group_master2 WHERE COMPANY = :company ORDER BY GROUP_NAME ASC",
+				"SELECT DISTINCT GROUP_NAME FROM Group_master2 ORDER BY GROUP_NAME ASC",
+				company);
+		Set<String> requestModes = queryCompanyOrAll(
+				"SELECT DISTINCT REQUEST_MODE FROM request_mode_master WHERE COMPANY = :company ORDER BY REQUEST_MODE ASC",
+				"SELECT DISTINCT REQUEST_MODE FROM request_mode_master ORDER BY REQUEST_MODE ASC",
+				company);
+
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("company", company);
+		result.put("branches", new ArrayList<>(branches));
+		result.put("departments", new ArrayList<>(departments));
+		result.put("designations", new ArrayList<>(designations));
+		result.put("groups", new ArrayList<>(groups));
+		result.put("requestModes", new ArrayList<>(requestModes));
+		return result;
+	}
+
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> getSubjects(
+			MobileUserClaims user, String category, String subCategory1, String subCategory2) {
+		String company = trimOrEmpty(user.getCompany());
+		StringBuilder hql = new StringBuilder("FROM subjectmaster WHERE 1=1 ");
+		if (!company.isEmpty()) hql.append("AND LOWER(COMPANY) = :company ");
+		if (!trimOrEmpty(category).isEmpty()) hql.append("AND LOWER(CAT_NAME) = :cat ");
+		if (!trimOrEmpty(subCategory1).isEmpty()) hql.append("AND LOWER(SUB_CATEGORY1) = :sub1 ");
+		if (!trimOrEmpty(subCategory2).isEmpty()) hql.append("AND LOWER(SUB_CATEGORY2) = :sub2 ");
+		hql.append("ORDER BY SUBJECT ASC");
+
+		Query q = currentSession().createQuery(hql.toString());
+		if (!company.isEmpty()) q.setParameter("company", company.toLowerCase(Locale.ROOT));
+		if (!trimOrEmpty(category).isEmpty()) q.setParameter("cat", category.trim().toLowerCase(Locale.ROOT));
+		if (!trimOrEmpty(subCategory1).isEmpty()) q.setParameter("sub1", subCategory1.trim().toLowerCase(Locale.ROOT));
+		if (!trimOrEmpty(subCategory2).isEmpty()) q.setParameter("sub2", subCategory2.trim().toLowerCase(Locale.ROOT));
+
+		List<subjectmaster> rows = q.list();
+		List<Map<String, Object>> items = new ArrayList<>(rows.size());
+		for (subjectmaster s : rows) {
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", s.getSUB_ID());
+			row.put("category", trimOrEmpty(s.getCAT_NAME()));
+			row.put("subCategory1", trimOrEmpty(s.getSUB_CATEGORY1()));
+			row.put("subCategory2", trimOrEmpty(s.getSUB_CATEGORY2()));
+			row.put("subject", trimOrEmpty(s.getSUBJECT()));
+			items.add(row);
+		}
+		return items;
+	}
+
+	@SuppressWarnings("unchecked")
+	public List<Map<String, Object>> getServiceCatalogue(MobileUserClaims user, String subjectType) {
+		String company = trimOrEmpty(user.getCompany());
+		String type = trimOrEmpty(subjectType);
+		StringBuilder hql = new StringBuilder("FROM servicecataloguemaster WHERE 1=1 ");
+		if (!company.isEmpty()) hql.append("AND LOWER(COMPANY) = :company ");
+		if (!type.isEmpty()) hql.append("AND LOWER(SUBJECT_TYPE_CHECK) = :type ");
+		hql.append("ORDER BY SUBJECT ASC");
+
+		Query q = currentSession().createQuery(hql.toString());
+		if (!company.isEmpty()) q.setParameter("company", company.toLowerCase(Locale.ROOT));
+		if (!type.isEmpty()) q.setParameter("type", type.toLowerCase(Locale.ROOT));
+
+		List<servicecataloguemaster> rows = q.list();
+		List<Map<String, Object>> items = new ArrayList<>(rows.size());
+		for (servicecataloguemaster sc : rows) {
+			Map<String, Object> row = new LinkedHashMap<>();
+			row.put("id", sc.getSUB_ID());
+			row.put("category", trimOrEmpty(sc.getCAT_NAME()));
+			row.put("subCategory1", trimOrEmpty(sc.getSUB_CATEGORY1()));
+			row.put("subCategory2", trimOrEmpty(sc.getSUB_CATEGORY2()));
+			row.put("subject", trimOrEmpty(sc.getSUBJECT()));
+			row.put("priority", trimOrEmpty(sc.getPRIORITY()));
+			row.put("severity", trimOrEmpty(sc.getSEVERITY()));
+			row.put("serviceRequestType", trimOrEmpty(sc.getSERVICE_REQUEST_TYPE()));
+			row.put("groupName", trimOrEmpty(sc.getGROUP_NAME()));
+			row.put("approvalLevel", trimOrEmpty(sc.getAPPROVAL_LEVEL()));
+			row.put("requestCost", trimOrEmpty(sc.getREQUEST_COST()));
+			row.put("subjectType", trimOrEmpty(sc.getSUBJECT_TYPE_CHECK()));
+			items.add(row);
+		}
+		return items;
 	}
 
 	@SuppressWarnings("unchecked")
