@@ -76,4 +76,35 @@ class JwtServiceTest {
 		String accessToken = service.generateToken(claims);
 		assertThrows(IllegalArgumentException.class, () -> service.parseMfaToken(accessToken));
 	}
+
+	@Test
+	void refreshTokenPreservesAllClaimsAndAccessPurpose() {
+		JwtService service = new JwtService(TEST_SECRET, 60_000L);
+		MobileUserClaims original = new MobileUserClaims(
+				"10473",
+				"Developer User",
+				"Developer",
+				"Velox Solutions Pvt. Ltd.",
+				"vspl",
+				"Software Developer",
+				"Vashi",
+				"SOFTWARE DEVELOPMENT",
+				Arrays.asList("Home", "PMS"));
+
+		String initialToken = service.generateToken(original);
+		MobileUserClaims parsed = service.parseToken(initialToken);
+		String refreshedToken = service.generateToken(parsed);
+		MobileUserClaims refreshed = service.parseToken(refreshedToken);
+
+		assertEquals("10473", refreshed.getUsername());
+		assertEquals("Developer User", refreshed.getFullname());
+		assertEquals("Developer", refreshed.getRole());
+		assertEquals("Velox Solutions Pvt. Ltd.", refreshed.getCompany());
+		assertEquals("vspl", refreshed.getCompanyCode());
+		assertEquals("Software Developer", refreshed.getDesignation());
+		assertEquals("Vashi", refreshed.getBranch());
+		assertEquals("SOFTWARE DEVELOPMENT", refreshed.getDepartment());
+		assertEquals(Arrays.asList("Home", "PMS"), refreshed.getPermissions());
+		assertThrows(IllegalArgumentException.class, () -> service.parseMfaToken(refreshedToken));
+	}
 }

@@ -304,6 +304,7 @@ public class MobileTicketService {
 				? newStatus + " to " + targetLabel
 				: newStatus + " to " + targetLabel + ": " + trimOrEmpty(req.getNote());
 		saveTrackingEntry(t, newStatus, msg, activityStr, user);
+		saveActivityLog(t, newStatus, activityStr, msg, trimOrEmpty(req.getNote()), user);
 
 		return getTicketDetail(tid, user);
 	}
@@ -403,6 +404,7 @@ public class MobileTicketService {
 		updateSlaOnStatusChange(tid, effectiveStatus, activityStr);
 		String trackMsg = solution.isEmpty() ? "Status updated to " + effectiveStatus : effectiveStatus + ": " + solution;
 		saveTrackingEntry(t, effectiveStatus, trackMsg, activityStr, user);
+		saveActivityLog(t, effectiveStatus, activityStr, "Status updated to " + effectiveStatus, solution, user);
 
 		return getTicketDetail(tid, user);
 	}
@@ -457,8 +459,89 @@ public class MobileTicketService {
 
 		updateSlaOnStatusChange(tid, "Closed", activityStr);
 		saveTrackingEntry(t, "Closed", "Ticket closed: " + reason, activityStr, user);
+		saveActivityLog(t, "Closed", activityStr, "Ticket closed", reason, user);
 
 		return getTicketDetail(tid, user);
+	}
+
+	public Map<String, Object> updateTicketPriority(
+			String idOrTicketId, MobileUpdateTicketPriorityRequest req, MobileUserClaims user) {
+		requireStaffRole(user, "Only support staff or coordinators can change priority/severity");
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		if ("Closed".equalsIgnoreCase(trimOrEmpty(t.getSTATUS()))) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "ticket_closed",
+					"Closed tickets cannot change priority or severity");
+		}
+		if (req == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"Priority/severity payload is required");
+		}
+		String newPriority = trimOrEmpty(req.getPriority());
+		String newSeverity = trimOrEmpty(req.getSeverity());
+		String reason = trimOrEmpty(req.getReason());
+		if (reason.isEmpty() || (newPriority.isEmpty() && newSeverity.isEmpty())) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"reason and at least one of priority or severity are required");
+		}
+
+		String oldPriority = nonEmptyOrDefault(t.getPRIORITY(), "NA");
+		String oldSeverity = nonEmptyOrDefault(t.getSEVERITY(), "NA");
+		String effectivePriority = newPriority.isEmpty() ? oldPriority : newPriority;
+		String effectiveSeverity = newSeverity.isEmpty() ? oldSeverity : newSeverity;
+		String tid = resolvedTicketId(t);
+		String activityStr = LocalDateTime.now().format(ACTIVITY_FORMAT);
+		String currentStatus = nonEmptyOrDefault(t.getSTATUS(), "New");
+
+		t.setPRIORITY(effectivePriority);
+		t.setSEVERITY(effectiveSeverity);
+		t.setCURRENT_ACTIVITY_TIME(activityStr);
+		currentSession().update(t);
+
+		ticket_assigned ta = currentSession().get(ticket_assigned.class, tid);
+		if (ta != null) {
+			ta.setT_PRIORITY(effectivePriority);
+			ta.setT_SEVERITY(effectiveSeverity);
+			ta.setT_CURRENT_ACTIVITY_TIME(activityStr);
+			currentSession().update(ta);
+		}
+
+		sla s = currentSession().get(sla.class, tid);
+		if (s != null) {
+			s.setPRIORITY(effectivePriority);
+			s.setSEVERITY(effectiveSeverity);
+			currentSession().update(s);
+		}
+
+		String changeSummary = "Priority: " + oldPriority + " -> " + effectivePriority
+				+ "; Severity: " + oldSeverity + " -> " + effectiveSeverity;
+		saveTrackingEntry(t, currentStatus,
+				"Priority/Severity updated (" + changeSummary + "): " + reason, activityStr, user);
+		saveActivityLog(t, currentStatus, activityStr, changeSummary, reason, user);
+
+		return getTicketDetail(tid, user);
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getTicketActivity(String idOrTicketId, MobileUserClaims user) {
+		ticket t = requireAuthorizedTicket(idOrTicketId, user);
+		String tid = resolvedTicketId(t);
+
+		Query query = currentSession().createQuery(
+				"FROM ticket_activity_log WHERE T_ID = :tid ORDER BY SR_NO DESC");
+		query.setParameter("tid", tid);
+		List<ticket_activity_log> rows = query.list();
+
+		List<Map<String, Object>> activities = new ArrayList<>(rows.size());
+		for (ticket_activity_log log : rows) {
+			activities.add(toActivityLogMap(log));
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("ticketId", tid);
+		response.put("count", activities.size());
+		response.put("activities", activities);
+		return response;
 	}
 
 	@Transactional(readOnly = true)
@@ -603,6 +686,7 @@ public class MobileTicketService {
 		currentSession().save(t);
 
 		ticket_tracking tr = saveTrackingEntry(t, "New", "Ticket raised from mobile", activityStr, user);
+		saveActivityLog(t, "New", activityStr, "Ticket created", "Ticket raised from mobile", user);
 
 		Map<String, Object> result = toTicketMap(t);
 		List<Map<String, Object>> tracking = new ArrayList<>(1);
@@ -632,6 +716,7 @@ public class MobileTicketService {
 		currentSession().update(t);
 
 		ticket_tracking tr = saveTrackingEntry(t, effectiveStatus, message, activityStr, user);
+		saveActivityLog(t, effectiveStatus, activityStr, "Comment / status update", message, user);
 		return toTrackingMap(tr);
 	}
 
@@ -833,6 +918,7 @@ public class MobileTicketService {
 		}
 		updateSlaOnStatusChange(tid, "Work In Progress", activityStr);
 		saveTrackingEntry(t, "Re-Open", "Ticket reopened: " + reason, activityStr, user);
+		saveActivityLog(t, "Re-Open", activityStr, "Ticket reopened", reason, user);
 		return getTicketDetail(tid, user);
 	}
 
@@ -885,6 +971,38 @@ public class MobileTicketService {
 			throw new MobileApiException(HttpStatus.INTERNAL_SERVER_ERROR, "file_read_error",
 					"Failed to read ticket attachment");
 		}
+	}
+
+	private ticket_activity_log saveActivityLog(
+			ticket t, String status, String activityDateTime, String note1, String note2, MobileUserClaims user) {
+		Integer maxLog = (Integer) currentSession()
+				.createQuery("SELECT MAX(SR_NO) FROM ticket_activity_log")
+				.uniqueResult();
+		int nextLogSr = maxLog == null ? 1 : maxLog + 1;
+
+		ticket_activity_log log = new ticket_activity_log();
+		log.setSR_NO(nextLogSr);
+		log.setT_ID(resolvedTicketId(t));
+		log.setPRIORITY(nonEmptyOrDefault(t.getPRIORITY(), "Medium"));
+		log.setSEVERITY(nonEmptyOrDefault(t.getSEVERITY(), "Medium"));
+		log.setSTATUS(status);
+		log.setT_DATETIME(activityDateTime);
+		log.setT_CHANGEBY(user.getUsername());
+		log.setT_FULLNAME(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		log.setROLE_TYPE(nonEmptyOrDefault(user.getRole(), "NA"));
+		log.setT_SUBJECT(nonEmptyOrDefault(t.getT_SUBJECT(), "NA"));
+		log.setT_DESC(nonEmptyOrDefault(t.getT_DESC(), ""));
+		log.setCHANGE_NOTES1(trimOrEmpty(note1));
+		log.setCHANGE_NOTES2(trimOrEmpty(note2));
+		log.setT_ATTACH_NAME("No File Available");
+		log.setT_CATEGORY(nonEmptyOrDefault(t.getT_CATEGORY(), "NA"));
+		log.setT_SUB_CATEGORY1(nonEmptyOrDefault(t.getT_SUBCAT1(), "NA"));
+		log.setT_SUB_CATEGORY2(nonEmptyOrDefault(t.getT_SUBCAT2(), "NA"));
+		log.setT_COMPANY(nonEmptyOrDefault(t.getT_COMPANY(), "NA"));
+		log.setT_EMAIL(nonEmptyOrDefault(t.getT_MAIL(), "NA"));
+		log.setT_CONTACT_NO(nonEmptyOrDefault(t.getT_PHONE(), "NA"));
+		currentSession().save(log);
+		return log;
 	}
 
 	private ticket_tracking saveTrackingEntry(
@@ -1111,6 +1229,23 @@ public class MobileTicketService {
 		map.put("message", nonEmptyOrDefault(tr.getMESSAGE(), ""));
 		map.put("actor", nonEmptyOrDefault(tr.getACTIVITY_NAME(), "NA"));
 		map.put("activityDate", nonEmptyOrDefault(tr.getACTIVITY_DATE(), "NA"));
+		return map;
+	}
+
+	private static Map<String, Object> toActivityLogMap(ticket_activity_log log) {
+		Map<String, Object> map = new LinkedHashMap<>();
+		map.put("id", log.getSR_NO());
+		map.put("ticketId", nonEmptyOrDefault(log.getT_ID(), "NA"));
+		map.put("status", nonEmptyOrDefault(log.getSTATUS(), "NA"));
+		map.put("priority", nonEmptyOrDefault(log.getPRIORITY(), "NA"));
+		map.put("severity", nonEmptyOrDefault(log.getSEVERITY(), "NA"));
+		map.put("actor", nonEmptyOrDefault(log.getT_CHANGEBY(), "NA"));
+		map.put("actorName", nonEmptyOrDefault(log.getT_FULLNAME(), "NA"));
+		map.put("actorRole", nonEmptyOrDefault(log.getROLE_TYPE(), "NA"));
+		map.put("timestamp", nonEmptyOrDefault(log.getT_DATETIME(), "NA"));
+		map.put("note1", nonEmptyOrDefault(log.getCHANGE_NOTES1(), ""));
+		map.put("note2", nonEmptyOrDefault(log.getCHANGE_NOTES2(), ""));
+		map.put("attachment", nonEmptyOrDefault(log.getT_ATTACH_NAME(), ""));
 		return map;
 	}
 

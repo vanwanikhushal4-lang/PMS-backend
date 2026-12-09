@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -34,13 +35,15 @@ public class MobileAuthController {
 	private final LoginDao loginDao;
 	private final JwtService jwtService;
 	private final MobileAuthService authService;
+	private final MobileUserService userService;
 
 	public MobileAuthController(LoginService loginService, LoginDao loginDao,
-			JwtService jwtService, MobileAuthService authService) {
+			JwtService jwtService, MobileAuthService authService, MobileUserService userService) {
 		this.loginService = loginService;
 		this.loginDao = loginDao;
 		this.jwtService = jwtService;
 		this.authService = authService;
+		this.userService = userService;
 	}
 
 	@PostMapping("/login")
@@ -139,9 +142,12 @@ public class MobileAuthController {
 	}
 
 	private ResponseEntity<Map<String, Object>> issueAccessResponse(MobileUserClaims claims) {
-		String token = jwtService.generateToken(claims);
 		loginService.setactivestatus(claims.getUsername(), "Login");
+		return noStore(HttpStatus.OK, buildTokenResponseBody(claims));
+	}
 
+	private Map<String, Object> buildTokenResponseBody(MobileUserClaims claims) {
+		String token = jwtService.generateToken(claims);
 		Map<String, Object> body = new LinkedHashMap<>();
 		body.put("token", token);
 		body.put("tokenType", "Bearer");
@@ -157,7 +163,7 @@ public class MobileAuthController {
 		body.put("department", claims.getDepartment());
 		body.put("group", claims.getGroup());
 		body.put("permissions", claims.getPermissions());
-		return noStore(HttpStatus.OK, body);
+		return body;
 	}
 
 	@GetMapping("/me")
@@ -165,6 +171,27 @@ public class MobileAuthController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(JwtAuthInterceptor.requireUser(request));
+	}
+
+	@GetMapping("/profile")
+	public ResponseEntity<Map<String, Object>> getProfile(HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return noStore(HttpStatus.OK, userService.getOwnProfile(user));
+	}
+
+	@PutMapping("/profile")
+	public ResponseEntity<Map<String, Object>> updateProfile(
+			@RequestBody MobileUpdateProfileRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return noStore(HttpStatus.OK, userService.updateOwnProfile(body, user));
+	}
+
+	@PostMapping("/refresh")
+	public ResponseEntity<Map<String, Object>> refresh(HttpServletRequest request) {
+		MobileUserClaims claims = JwtAuthInterceptor.requireUser(request);
+		MobileUserClaims refreshedClaims = userService.refreshClaimsFromDb(claims);
+		return noStore(HttpStatus.OK, buildTokenResponseBody(refreshedClaims));
 	}
 
 	@PostMapping("/logout")

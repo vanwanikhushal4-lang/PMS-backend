@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -165,6 +166,27 @@ public class MobileTicketController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(ticketService.reopenTicket(id, body, user));
+	}
+
+	@PatchMapping("/{id}/priority")
+	public ResponseEntity<Map<String, Object>> updatePriority(
+			@PathVariable("id") String id,
+			@RequestBody MobileUpdateTicketPriorityRequest body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(ticketService.updateTicketPriority(id, body, user));
+	}
+
+	@GetMapping("/{id}/activity")
+	public ResponseEntity<Map<String, Object>> activity(
+			@PathVariable("id") String id,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(ticketService.getTicketActivity(id, user));
 	}
 
 	@GetMapping("/{id}/activity-log")
