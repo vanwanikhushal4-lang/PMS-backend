@@ -28,9 +28,12 @@ import com.velox.itsm.model.ticket_tracking;
 public class MobileDashboardService {
 
 	private final SessionFactory sessionFactory;
+	private final MobileOverdueNotificationService overdueNotificationService;
 
-	public MobileDashboardService(SessionFactory sessionFactory) {
+	public MobileDashboardService(SessionFactory sessionFactory,
+			MobileOverdueNotificationService overdueNotificationService) {
 		this.sessionFactory = sessionFactory;
+		this.overdueNotificationService = overdueNotificationService;
 	}
 
 	@SuppressWarnings("unchecked")
@@ -246,6 +249,7 @@ public class MobileDashboardService {
 					: nonEmptyOrDefault(t.getAssign_date(), "NA"));
 			notifications.add(item);
 		}
+		notifications.addAll(0, overdueNotificationService.listInAppEvents(user, limit));
 
 		if (notifications.size() > limit) {
 			notifications = notifications.subList(0, limit);

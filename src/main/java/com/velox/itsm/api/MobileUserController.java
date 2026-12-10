@@ -48,4 +48,16 @@ public class MobileUserController {
 				.cacheControl(CacheControl.noStore())
 				.body(userService.listUsers(actor, q, role));
 	}
+
+	@GetMapping("/me/direct-reports")
+	public ResponseEntity<Map<String, Object>> directReports(
+			@RequestParam(value = "q", required = false) String q,
+			@RequestParam(value = "cursor", required = false) String cursor,
+			@RequestParam(value = "limit", defaultValue = "50") int limit,
+			HttpServletRequest request) {
+		MobileUserClaims actor = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(userService.getDirectReports(actor, q, cursor, limit));
+	}
 }

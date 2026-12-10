@@ -4,6 +4,7 @@ public class MobileDateDecisionRequest {
 
 	private String decision;
 	private String reason;
+	private Long revision;
 
 	public String getDecision() {
 		return decision;
@@ -20,4 +21,7 @@ public class MobileDateDecisionRequest {
 	public void setReason(String reason) {
 		this.reason = reason;
 	}
+
+	public Long getRevision() { return revision; }
+	public void setRevision(Long revision) { this.revision = revision; }
 }

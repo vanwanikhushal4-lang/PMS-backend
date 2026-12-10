@@ -8,6 +8,8 @@ public class MobileCreateProjectRequest {
 	private String responsibility;
 	private String productSuit;
 	private String productTool;
+	private String teamLeadId;
+	private String projectManagerId;
 
 	public String getProjectName() {
 		return projectName;
@@ -56,4 +58,9 @@ public class MobileCreateProjectRequest {
 	public void setProductTool(String productTool) {
 		this.productTool = productTool;
 	}
+
+	public String getTeamLeadId() { return teamLeadId; }
+	public void setTeamLeadId(String teamLeadId) { this.teamLeadId = teamLeadId; }
+	public String getProjectManagerId() { return projectManagerId; }
+	public void setProjectManagerId(String projectManagerId) { this.projectManagerId = projectManagerId; }
 }

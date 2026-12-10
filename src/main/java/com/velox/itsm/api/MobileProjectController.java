@@ -52,6 +52,18 @@ public class MobileProjectController {
 				.body(pmsService.getProjectTasks(customer, productSuit, productTool, user));
 	}
 
+	@GetMapping("/{id}/tasks")
+	public ResponseEntity<Map<String, Object>> projectTasksById(
+			@PathVariable("id") int projectId,
+			@RequestParam(value = "cursor", required = false) String cursor,
+			@RequestParam(value = "limit", defaultValue = "50") int limit,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(pmsService.getProjectTasksPage(projectId, cursor, limit, user));
+	}
+
 	@PostMapping
 	public ResponseEntity<Map<String, Object>> create(
 			@RequestBody MobileCreateProjectRequest body,

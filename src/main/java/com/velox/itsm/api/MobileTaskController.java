@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -52,19 +53,21 @@ public class MobileTaskController {
 	@GetMapping("/assign-options")
 	public ResponseEntity<Map<String, Object>> assignOptions(
 			@RequestParam(value = "q", required = false) String query,
+			@RequestParam(value = "projectId", required = false) Integer projectId,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
-		return noStore(pmsService.getAssignOptions(user, query));
+		return noStore(pmsService.getAssignOptions(user, query, projectId));
 	}
 
 	@PostMapping
 	public ResponseEntity<Map<String, Object>> create(
 			@RequestBody MobileCreateTaskRequest body,
+			@RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		return ResponseEntity.status(HttpStatus.CREATED)
 				.cacheControl(CacheControl.noStore())
-				.body(pmsService.createTask(body, user));
+				.body(pmsService.createTask(body, user, idempotencyKey));
 	}
 
 	@GetMapping("/date-requests")
@@ -90,15 +93,17 @@ public class MobileTaskController {
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		String note = body == null ? null : body.getNote();
-		return noStore(pmsService.addWorkLog(taskId, note, user));
+		Long revision = body == null ? null : body.getRevision();
+		return noStore(pmsService.addWorkLog(taskId, note, user, revision));
 	}
 
 	@PostMapping("/{id}/complete")
 	public ResponseEntity<Map<String, Object>> complete(
 			@PathVariable("id") int taskId,
+			@RequestHeader(value = "If-Match", required = false) String ifMatch,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
-		return noStore(pmsService.completeTask(taskId, user));
+		return noStore(pmsService.completeTask(taskId, user, parseRevision(ifMatch)));
 	}
 
 	@PostMapping("/{id}/reassign")
@@ -108,7 +113,9 @@ public class MobileTaskController {
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		String assignedTo = body == null ? null : body.getAssignedTo();
-		return noStore(pmsService.reassignTask(taskId, assignedTo, user));
+		String assigneeId = body == null ? null : body.getAssigneeId();
+		Long revision = body == null ? null : body.getRevision();
+		return noStore(pmsService.reassignTask(taskId, assignedTo, assigneeId, user, revision));
 	}
 
 	@GetMapping("/{id}/date-history")
@@ -125,7 +132,8 @@ public class MobileTaskController {
 			@RequestBody MobileDateRequestDto body,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
-		return noStore(pmsService.requestDateRevision(taskId, body, user));
+		return noStore(pmsService.requestDateRevision(taskId, body, user,
+				body == null ? null : body.getRevision()));
 	}
 
 	@PostMapping("/{id}/date-approve")
@@ -134,7 +142,8 @@ public class MobileTaskController {
 			@RequestBody(required = false) MobileDateDecisionRequest body,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
-		return noStore(pmsService.decideDateRevision(taskId, body, user));
+		return noStore(pmsService.decideDateRevision(taskId, body, user,
+				body == null ? null : body.getRevision()));
 	}
 
 	@GetMapping("/main-tasks")
@@ -175,9 +184,10 @@ public class MobileTaskController {
 	public ResponseEntity<Map<String, Object>> updateStatus(
 			@PathVariable("id") int taskId,
 			@RequestBody Map<String, Object> body,
+			@RequestHeader(value = "If-Match", required = false) String ifMatch,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
-		return MobileApiResponses.okData(pmsService.updateTaskStatus(taskId, body, user));
+		return MobileApiResponses.okData(pmsService.updateTaskStatus(taskId, body, user, parseRevision(ifMatch)));
 	}
 
 	@PostMapping("/bulk-date-request")
@@ -208,5 +218,15 @@ public class MobileTaskController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(body);
+	}
+
+	private static Long parseRevision(String value) {
+		if (value == null || value.trim().isEmpty()) return null;
+		String normalized = value.trim().replace("\"", "");
+		if (normalized.startsWith("W/")) normalized = normalized.substring(2);
+		try { return Long.valueOf(normalized); }
+		catch (NumberFormatException ex) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_revision", "If-Match must contain a numeric revision");
+		}
 	}
 }

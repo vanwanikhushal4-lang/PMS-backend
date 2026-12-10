@@ -2,11 +2,15 @@ package com.velox.itsm.api;
 
 public class MobileCreateTaskRequest {
 
+	private Integer projectId;
+	private String assigneeId;
+	private String dueAt;
 	private String customer;
 	private String productSuit;
 	private String productTool;
 	private String functionName;
 	private String module;
+	private String title;
 	private String subModule;
 	private String description;
 	private String responsibility;
@@ -20,6 +24,12 @@ public class MobileCreateTaskRequest {
 	private String endDate;
 	private String remark;
 
+	public Integer getProjectId() { return projectId; }
+	public void setProjectId(Integer projectId) { this.projectId = projectId; }
+	public String getAssigneeId() { return assigneeId; }
+	public void setAssigneeId(String assigneeId) { this.assigneeId = assigneeId; }
+	public String getDueAt() { return dueAt; }
+	public void setDueAt(String dueAt) { this.dueAt = dueAt; }
 	public String getCustomer() { return customer; }
 	public void setCustomer(String customer) { this.customer = customer; }
 	public String getProductSuit() { return productSuit; }
@@ -30,6 +40,8 @@ public class MobileCreateTaskRequest {
 	public void setFunctionName(String functionName) { this.functionName = functionName; }
 	public String getModule() { return module; }
 	public void setModule(String module) { this.module = module; }
+	public String getTitle() { return title; }
+	public void setTitle(String title) { this.title = title; }
 	public String getSubModule() { return subModule; }
 	public void setSubModule(String subModule) { this.subModule = subModule; }
 	public String getDescription() { return description; }

@@ -5,6 +5,7 @@ public class MobileDateRequestDto {
 	private String startDate;
 	private String endDate;
 	private String reason;
+	private Long revision;
 
 	public String getStartDate() {
 		return startDate;
@@ -29,4 +30,7 @@ public class MobileDateRequestDto {
 	public void setReason(String reason) {
 		this.reason = reason;
 	}
+
+	public Long getRevision() { return revision; }
+	public void setRevision(Long revision) { this.revision = revision; }
 }

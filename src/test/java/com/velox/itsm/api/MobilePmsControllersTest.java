@@ -3,6 +3,7 @@ package com.velox.itsm.api;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -32,6 +33,7 @@ class MobilePmsControllersTest {
 
 	private JwtService jwtService;
 	private MobilePmsService pmsService;
+	private MobileUserService userService;
 	private MobileDocumentService documentService;
 	private MobilePmsDashboardService dashboardService;
 	private MobilePmsDeliveryService deliveryService;
@@ -41,6 +43,7 @@ class MobilePmsControllersTest {
 	void setUp() {
 		jwtService = new JwtService(TEST_SECRET, 60_000L);
 		pmsService = mock(MobilePmsService.class);
+		userService = mock(MobileUserService.class);
 		documentService = mock(MobileDocumentService.class);
 		dashboardService = mock(MobilePmsDashboardService.class);
 		deliveryService = mock(MobilePmsDeliveryService.class);
@@ -48,12 +51,77 @@ class MobilePmsControllersTest {
 		mockMvc = MockMvcBuilders.standaloneSetup(
 				new MobileProjectController(pmsService),
 				new MobileTaskController(pmsService),
+				new MobileUserController(userService),
 				new MobileDocumentController(documentService),
 				new MobilePmsDashboardController(dashboardService),
 				new MobilePmsDeliveryController(deliveryService))
 				.setControllerAdvice(new MobileApiExceptionHandler())
 				.addInterceptors(new JwtAuthInterceptor(jwtService))
 				.build();
+	}
+
+	@Test
+	void projectTaskContractsForwardStableIdsAndConcurrencyHeaders() throws Exception {
+		Map<String, Object> task = new LinkedHashMap<>();
+		task.put("id", 9012);
+		task.put("reference", "TSK-9012");
+		task.put("projectId", 84);
+		task.put("revision", 1);
+		when(pmsService.createTask(any(MobileCreateTaskRequest.class), any(), eq("create-once"))).thenReturn(task);
+
+		mockMvc.perform(post("/api/mobile/tasks")
+				.header("Authorization", tokenFor("pm1", "Head_Projects"))
+				.header("Idempotency-Key", "create-once")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"projectId\":84,\"assigneeId\":217,\"dueAt\":\"2026-12-18T18:00:00+05:30\",\"module\":\"VPN failover\"}"))
+				.andExpect(status().isCreated())
+				.andExpect(jsonPath("$.id").value(9012))
+				.andExpect(jsonPath("$.reference").value("TSK-9012"));
+		verify(pmsService).createTask(any(MobileCreateTaskRequest.class), any(), eq("create-once"));
+
+		mockMvc.perform(get("/api/mobile/tasks/assign-options")
+				.param("projectId", "84")
+				.param("q", "dev")
+				.header("Authorization", tokenFor("pm1", "Head_Projects")))
+				.andExpect(status().isOk());
+		verify(pmsService).getAssignOptions(any(), eq("dev"), eq(84));
+
+		mockMvc.perform(post("/api/mobile/tasks/9012/complete")
+				.header("Authorization", tokenFor("pm1", "Head_Projects"))
+				.header("If-Match", "W/\"7\""))
+				.andExpect(status().isOk());
+		verify(pmsService).completeTask(eq(9012), any(), eq(7L));
+	}
+
+	@Test
+	void directReportsRouteForwardsPagingAndSearch() throws Exception {
+		Map<String, Object> reports = new LinkedHashMap<>();
+		reports.put("directReportCount", 3);
+		reports.put("employees", Collections.emptyList());
+		reports.put("nextCursor", null);
+		when(userService.getDirectReports(any(), eq("an"), eq("200"), eq(20))).thenReturn(reports);
+
+		mockMvc.perform(get("/api/mobile/users/me/direct-reports")
+				.param("q", "an").param("cursor", "200").param("limit", "20")
+				.header("Authorization", tokenFor("manager", "Manager")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.directReportCount").value(3));
+		verify(userService).getDirectReports(any(), eq("an"), eq("200"), eq(20));
+	}
+
+	@Test
+	void projectTaskListSupportsStableCursorPaging() throws Exception {
+		Map<String, Object> page = new LinkedHashMap<>();
+		page.put("items", Collections.emptyList());
+		page.put("nextCursor", "9012");
+		when(pmsService.getProjectTasksPage(eq(84), eq("9012"), eq(25), any())).thenReturn(page);
+
+		mockMvc.perform(get("/api/mobile/projects/84/tasks")
+				.param("cursor", "9012").param("limit", "25")
+				.header("Authorization", tokenFor("pm1", "Head_Projects")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.nextCursor").value("9012"));
+		verify(pmsService).getProjectTasksPage(eq(84), eq("9012"), eq(25), any());
 	}
 
 	private String tokenFor(String username, String role) {

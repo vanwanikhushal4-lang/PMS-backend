@@ -165,6 +165,107 @@ public class MobileUserService {
 	}
 
 	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getDirectReports(
+			MobileUserClaims actor, String q, String cursor, int requestedLimit) {
+		String company = trimOrEmpty(actor.getCompany());
+		String username = trimOrEmpty(actor.getUsername());
+		String role = trimOrEmpty(actor.getRole());
+		if (company.isEmpty() || username.isEmpty() || role.isEmpty()) {
+			throw new MobileApiException(HttpStatus.UNAUTHORIZED, "unauthorized",
+					"Authenticated account is missing its company, username, or role");
+		}
+
+		loginmaster manager = findCurrentManager(actor);
+		String term = trimOrEmpty(q);
+		if (term.length() > 100) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"q must be at most 100 characters");
+		}
+		int limit = Math.max(1, Math.min(requestedLimit, 100));
+		Integer afterId = parseReportCursor(cursor);
+
+		List<loginmaster> directory = currentSession().createQuery(
+				"FROM loginmaster WHERE COMPANY = :company ORDER BY LOGINID ASC", loginmaster.class)
+				.setParameter("company", company).list();
+		long directReportCount = 0;
+		String filter = term.toLowerCase(Locale.ROOT);
+		List<loginmaster> rows = new ArrayList<>(limit + 1);
+		for (loginmaster employee : directory) {
+			if (!MobileReportingLine.isActive(employee)) continue;
+			loginmaster reportManager = MobileReportingLine.resolveManager(employee, directory);
+			if (reportManager == null || reportManager.getLOGINID() != manager.getLOGINID()) continue;
+			directReportCount++;
+			if ((afterId == null || employee.getLOGINID() > afterId)
+					&& trimOrEmpty(employee.getFULL_NAME()).toLowerCase(Locale.ROOT).contains(filter)
+					&& rows.size() <= limit) {
+				rows.add(employee);
+			}
+		}
+		boolean hasMore = rows.size() > limit;
+		if (hasMore) {
+			rows = rows.subList(0, limit);
+		}
+
+		List<Map<String, Object>> employees = new ArrayList<>(rows.size());
+		for (loginmaster row : rows) {
+			Map<String, Object> employee = new LinkedHashMap<>();
+			employee.put("id", row.getLOGINID());
+			employee.put("name", nonEmptyOrDefault(row.getFULL_NAME(), ""));
+			employee.put("designation", nonEmptyOrDefault(row.getDESIGNATION(), "NA"));
+			employee.put("department", nonEmptyOrDefault(row.getDEPARTMENT(), "NA"));
+			employees.add(employee);
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("directReportCount", directReportCount);
+		response.put("employees", employees);
+		response.put("nextCursor", hasMore && !rows.isEmpty()
+				? String.valueOf(rows.get(rows.size() - 1).getLOGINID())
+				: null);
+		return response;
+	}
+
+	@SuppressWarnings("unchecked")
+	private loginmaster findCurrentManager(MobileUserClaims actor) {
+		Query query = currentSession().createQuery(
+				"FROM loginmaster WHERE USERNAME = :username AND COMPANY = :company "
+						+ "AND LOWER(ROLE_TYPE) = :role AND LOWER(ACTIVE_STATUS) IN ('true', 'active', 'yes', '1') "
+						+ "ORDER BY LOGINID ASC");
+		query.setParameter("username", trimOrEmpty(actor.getUsername()));
+		query.setParameter("company", trimOrEmpty(actor.getCompany()));
+		query.setParameter("role", trimOrEmpty(actor.getRole()).toLowerCase(Locale.ROOT));
+		query.setMaxResults(2);
+		List<loginmaster> accounts = query.list();
+		if (accounts.isEmpty()) {
+			throw new MobileApiException(HttpStatus.UNAUTHORIZED, "user_not_found",
+					"Active employee account not found for the authenticated user");
+		}
+		if (accounts.size() > 1) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "ambiguous_employee",
+					"Authenticated account maps to multiple employee records");
+		}
+		return accounts.get(0);
+	}
+
+	private static Integer parseReportCursor(String cursor) {
+		String value = trimOrEmpty(cursor);
+		if (value.isEmpty()) {
+			return null;
+		}
+		try {
+			int id = Integer.parseInt(value);
+			if (id < 0) {
+				throw new NumberFormatException("negative cursor");
+			}
+			return id;
+		} catch (NumberFormatException ex) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_cursor",
+					"cursor must be a non-negative employee ID");
+		}
+	}
+
+	@Transactional(readOnly = true)
 	public Map<String, Object> getOwnProfile(MobileUserClaims user) {
 		loginmaster account = requireOwnAccount(user);
 		return toProfileMap(account, user.getCompanyCode());

@@ -34,6 +34,9 @@ public class DaywiseTask {
 	private String Assign_time;
 	private String TaskUpdateDate;
 	private String Task_ID;
+	// Nullable link to ProjectData.SR_NO; null keeps standalone and legacy tasks compatible.
+	@Column(name = "PROJECT_ID")
+	private Integer PROJECT_ID;
 	private String updateDateCount;
 	private String updateTimeDate;
 	
@@ -118,6 +121,12 @@ public class DaywiseTask {
 	}
 	public void setTask_ID(String task_ID) {
 		Task_ID = task_ID;
+	}
+	public Integer getPROJECT_ID() {
+		return PROJECT_ID;
+	}
+	public void setPROJECT_ID(Integer project_ID) {
+		PROJECT_ID = project_ID;
 	}
 	public String getTaskUpdateDate() {
 		return TaskUpdateDate;
