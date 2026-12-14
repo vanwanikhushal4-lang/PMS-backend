@@ -36,14 +36,17 @@ public class MobileAuthController {
 	private final JwtService jwtService;
 	private final MobileAuthService authService;
 	private final MobileUserService userService;
+	private final MobileTaskCompletionService completions;
 
 	public MobileAuthController(LoginService loginService, LoginDao loginDao,
-			JwtService jwtService, MobileAuthService authService, MobileUserService userService) {
+			JwtService jwtService, MobileAuthService authService, MobileUserService userService,
+			MobileTaskCompletionService completions) {
 		this.loginService = loginService;
 		this.loginDao = loginDao;
 		this.jwtService = jwtService;
 		this.authService = authService;
 		this.userService = userService;
+		this.completions = completions;
 	}
 
 	@PostMapping("/login")
@@ -162,15 +165,17 @@ public class MobileAuthController {
 		body.put("branch", claims.getBranch());
 		body.put("department", claims.getDepartment());
 		body.put("group", claims.getGroup());
-		body.put("permissions", claims.getPermissions());
+		body.put("permissions", completions.permissions(claims));
 		return body;
 	}
 
 	@GetMapping("/me")
 	public ResponseEntity<MobileUserClaims> me(HttpServletRequest request) {
-		return ResponseEntity.ok()
-				.cacheControl(CacheControl.noStore())
-				.body(JwtAuthInterceptor.requireUser(request));
+		MobileUserClaims claims = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new MobileUserClaims(
+				claims.getUsername(), claims.getFullname(), claims.getRole(), claims.getCompany(),
+				claims.getCompanyCode(), claims.getDesignation(), claims.getBranch(), claims.getDepartment(),
+				claims.getGroup(), completions.permissions(claims)));
 	}
 
 	@GetMapping("/profile")

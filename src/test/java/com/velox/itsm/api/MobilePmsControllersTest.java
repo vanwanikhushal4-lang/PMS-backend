@@ -63,6 +63,35 @@ class MobilePmsControllersTest {
 	}
 
 	@Test
+	void completionRoutesRequireAuthenticationAndARequestKey() throws Exception {
+		when(pmsService.advanceCompletion(eq(17), eq("0"), eq("submit-key"), eq("submit"), eq(null), any()))
+				.thenReturn(Map.of("completion", Map.of("stage", "LEAD_REVIEW", "revision", "1")));
+		when(pmsService.getCompletionReviews(any(), eq("18")))
+				.thenReturn(Map.of("items", Collections.emptyList()));
+		mockMvc.perform(get("/api/mobile/tasks/completion-reviews"))
+				.andExpect(status().isUnauthorized());
+		mockMvc.perform(get("/api/mobile/tasks/completion-reviews?after=18")
+				.header("Authorization", tokenFor("lead1", "Team Lead")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items").isArray());
+		mockMvc.perform(post("/api/mobile/tasks/17/completion/submit")
+				.header("Authorization", tokenFor("dev1", "Developer"))
+				.contentType(MediaType.APPLICATION_JSON).content("{\"revision\":\"0\"}"))
+				.andExpect(status().isBadRequest());
+		mockMvc.perform(post("/api/mobile/tasks/17/completion/submit")
+				.header("Authorization", tokenFor("dev1", "Developer"))
+				.header("Idempotency-Key", "submit-key")
+				.contentType(MediaType.APPLICATION_JSON).content("{\"revision\":\"0\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.completion.stage").value("LEAD_REVIEW"));
+		mockMvc.perform(post("/api/mobile/tasks/17/completion/decision")
+				.header("Authorization", tokenFor("dev1", "Developer"))
+				.header("Idempotency-Key", "invalid-key")
+				.contentType(MediaType.APPLICATION_JSON).content("{\"revision\":\"1\",\"decision\":\"submit\"}"))
+				.andExpect(status().isBadRequest());
+	}
+
+	@Test
 	void projectCatalogTeamsAndTimesheetsWork() throws Exception {
 		Map<String, Object> catalogEntry = new LinkedHashMap<>();
 		catalogEntry.put("id", 5);

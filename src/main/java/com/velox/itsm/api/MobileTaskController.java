@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -91,6 +92,33 @@ public class MobileTaskController {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		String note = body == null ? null : body.getNote();
 		return noStore(pmsService.addWorkLog(taskId, note, user));
+	}
+
+	@GetMapping("/completion-reviews")
+	public ResponseEntity<Map<String, Object>> completionReviews(@RequestParam(required = false) String after,
+			HttpServletRequest request) {
+		return noStore(pmsService.getCompletionReviews(JwtAuthInterceptor.requireUser(request), after));
+	}
+
+	@PostMapping("/{id}/completion/submit")
+	public ResponseEntity<Map<String, Object>> submitCompletion(@PathVariable("id") int taskId,
+			@RequestHeader("Idempotency-Key") String requestKey, @RequestBody Map<String, String> body,
+			HttpServletRequest request) {
+		return noStore(pmsService.advanceCompletion(taskId, body.get("revision"), requestKey,
+				"submit", null, JwtAuthInterceptor.requireUser(request)));
+	}
+
+	@PostMapping("/{id}/completion/decision")
+	public ResponseEntity<Map<String, Object>> decideCompletion(@PathVariable("id") int taskId,
+			@RequestHeader("Idempotency-Key") String requestKey, @RequestBody Map<String, String> body,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		String decision = body.get("decision");
+		if (!"approve".equals(decision) && !"return".equals(decision)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Use approve or return");
+		}
+		return noStore(pmsService.advanceCompletion(taskId, body.get("revision"), requestKey,
+				decision, body.get("note"), user));
 	}
 
 	@PostMapping("/{id}/complete")
