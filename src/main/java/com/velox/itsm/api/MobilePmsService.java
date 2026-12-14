@@ -27,6 +27,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.velox.itsm.api.MobileTaskCompletionService.Actor;
+import com.velox.itsm.api.MobileTaskCompletionService.Scope;
 import com.velox.itsm.model.DaywiseTask;
 import com.velox.itsm.model.MainTaskDetails;
 import com.velox.itsm.model.MobileProjectApiState;
@@ -51,9 +53,11 @@ public class MobilePmsService {
 	private static final DateTimeFormatter ASSIGN_TIME_FORMAT = DateTimeFormatter.ofPattern("HH:mm");
 
 	private final SessionFactory sessionFactory;
+	private final MobileTaskCompletionService completions;
 
-	public MobilePmsService(SessionFactory sessionFactory) {
+	public MobilePmsService(SessionFactory sessionFactory, MobileTaskCompletionService completions) {
 		this.sessionFactory = sessionFactory;
+		this.completions = completions;
 	}
 
 	@Transactional(readOnly = true)
@@ -89,18 +93,25 @@ public class MobilePmsService {
 				uniqueLoginIdForFullName(actor.getFULL_NAME(), actor.getCOMPANY()));
 		rows.removeIf(task -> !taskBelongsToCompany(task, user)
 				|| (!uniqueName && currentSession().get(MobileTaskApiState.class, task.getSR_NO()) == null));
-		return toTaskMaps(rows);
+		return toTaskMaps(rows, user);
 	}
 
 	@Transactional(readOnly = true)
 	@SuppressWarnings("unchecked")
 	public Map<String, Object> getTaskDetail(int taskId, MobileUserClaims user) {
-		DaywiseTask task = checkTaskAccess(currentSession().get(DaywiseTask.class, taskId), user, true);
-		Map<String, Object> detail = toTaskMap(task);
-
+		DaywiseTask task = checkTaskAccess(currentSession().get(DaywiseTask.class, taskId), user, true, false);
+		Scope scope = completions.scope(taskId, false);
+		Map<String, Object> detail = taskWithCompletion(task, scope, scope == null ? null : completions.actor(user));
 		String taskKey = resolvedTaskKey(task);
+		if (scope != null && !hasUniqueWorkLogKey(task, taskKey)) {
+			detail.put("workLog", false);
+			detail.put("workLogs", List.of());
+			return detail;
+		}
+
 		Query logQuery = currentSession().createQuery(
-				"FROM Update_Todays_Progress WHERE TASK_ID = :taskId ORDER BY SR_NO DESC");
+				"FROM Update_Todays_Progress WHERE TASK_ID = :taskId"
+						+ (scope == null ? "" : " AND TASK_TYPE = 'General'") + " ORDER BY SR_NO DESC");
 		logQuery.setParameter("taskId", taskKey);
 		logQuery.setMaxResults(30);
 		List<Update_Todays_Progress> logs = logQuery.list();
@@ -111,6 +122,13 @@ public class MobilePmsService {
 		}
 		detail.put("workLogs", workLogs);
 		return detail;
+	}
+
+	private boolean hasUniqueWorkLogKey(DaywiseTask task, String taskKey) {
+		Long matches = currentSession().createQuery(
+				"SELECT COUNT(SR_NO) FROM DaywiseTask WHERE SR_NO <> :id AND LOWER(TRIM(Task_ID)) = LOWER(:key)", Long.class)
+				.setParameter("id", task.getSR_NO()).setParameter("key", taskKey).uniqueResult();
+		return matches != null && matches == 0L;
 	}
 
 	public Map<String, Object> addWorkLog(int taskId, String note, MobileUserClaims user) {
@@ -124,7 +142,15 @@ public class MobilePmsService {
 					"note is required and must be at most 255 characters");
 		}
 		DaywiseTask task = requireTaskForUpdate(taskId, user, expectedRevision);
-		if (!isTaskAssignee(task, user) && !canManageTask(task, user)) {
+		Scope scope = completions.scope(taskId, true);
+		if (scope != null) {
+			if (!scope.canWriteProgress(completions.actor(user)) || MobileTaskCompletionService.isClosed(task)) {
+				throw MobileTaskCompletionService.forbidden();
+			}
+			if (!hasUniqueWorkLogKey(task, resolvedTaskKey(task))) {
+				throw MobileTaskCompletionService.conflict("This task's work log key must be reconciled before recording progress");
+			}
+		} else if (!isTaskAssignee(task, user) && !canManageTask(task, user)) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 					"Only the assignee or a task manager can log progress");
 		}
@@ -145,6 +171,7 @@ public class MobilePmsService {
 
 	public Map<String, Object> completeTask(int taskId, MobileUserClaims user, Long expectedRevision) {
 		DaywiseTask task = requireTaskForUpdate(taskId, user, expectedRevision);
+		requireLegacyTask(taskId, "Submit this task for completion approval");
 		String fullname = requireFullname(user);
 		if (!hasCompanyWideProjectAccess(user.getRole()) && !isTaskAssignee(task, user)) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
@@ -157,6 +184,41 @@ public class MobilePmsService {
 			throw new MobileApiException(HttpStatus.CONFLICT, "task_closed", "This task is already closed");
 		}
 
+		closeTask(task, fullname, user);
+		return toTaskMap(task);
+	}
+
+	public Map<String, Object> advanceCompletion(int taskId, String revision, String requestKey,
+			String action, String note, MobileUserClaims user) {
+		DaywiseTask task = requireAuthorizedTask(taskId, user, true);
+		Scope scope = completions.scope(taskId, true);
+		if (scope == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "not_found", "Task is not enrolled for completion approval");
+		}
+		Actor actor = completions.actor(user);
+		return Map.of("completion", completions.transition(scope, task, actor, revision, requestKey, action, note,
+				() -> closeTask(task, actor.name, user)));
+	}
+
+	@Transactional(readOnly = true)
+	public Map<String, Object> getCompletionReviews(MobileUserClaims user, String after) {
+		Actor actor = completions.actor(user);
+		List<Scope> page = completions.reviewPage(actor, after);
+		int limit = Math.min(page.size(), MobileTaskCompletionService.PAGE_SIZE);
+		List<Map<String, Object>> items = new ArrayList<>(limit);
+		for (Scope scope : page.subList(0, limit)) {
+			DaywiseTask task = currentSession().get(DaywiseTask.class, scope.taskId);
+			if (task != null) {
+				items.add(taskWithCompletion(task, scope, actor));
+			}
+		}
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("items", items);
+		result.put("nextCursor", page.size() > limit ? String.valueOf(page.get(limit - 1).taskId) : null);
+		return result;
+	}
+
+	private void closeTask(DaywiseTask task, String fullname, MobileUserClaims user) {
 		LocalDateTime now = LocalDateTime.now();
 		task.setSTATUS("Completed");
 		task.setTaskUpdateDate(now.format(TASK_UPDATE_FORMAT));
@@ -166,8 +228,6 @@ public class MobilePmsService {
 				task, fullname, now.format(PROGRESS_DATE_FORMAT), "Task Completed", "Completed");
 		currentSession().save(log);
 		bumpTaskRevision(task, user, null);
-
-		return toTaskMap(task);
 	}
 
 	@Transactional(readOnly = true)
@@ -226,7 +286,7 @@ public class MobilePmsService {
 		}
 		List<DaywiseTask> rows = filterTasksForCompany(query.list(), user);
 		if (!privileged) rows.removeIf(task -> !canAccessTask(task, user));
-		return toTaskMaps(rows);
+		return toTaskMaps(rows, user);
 	}
 
 	@Transactional(readOnly = true)
@@ -234,7 +294,7 @@ public class MobilePmsService {
 	public List<Map<String, Object>> getProjectTasks(int projectId, MobileUserClaims user) {
 		ProjectData project = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
 		ensureProjectAccess(project, user);
-		return toTaskMaps(queryProjectTasks(project, user));
+		return toTaskMaps(queryProjectTasks(project, user), user);
 	}
 
 	@Transactional(readOnly = true)
@@ -257,7 +317,7 @@ public class MobilePmsService {
 		boolean hasMore = rows.size() > limit;
 		if (hasMore) rows = new ArrayList<>(rows.subList(0, limit));
 		Map<String, Object> page = new LinkedHashMap<>();
-		page.put("items", toTaskMaps(rows));
+		page.put("items", toTaskMaps(rows, user));
 		page.put("nextCursor", hasMore && !rows.isEmpty()
 				? String.valueOf(rows.get(rows.size() - 1).getSR_NO()) : null);
 		return page;
@@ -284,6 +344,7 @@ public class MobilePmsService {
 			for (DaywiseTask row : rows) if (canAccessTask(row, user)) visible.add(row);
 			rows = visible;
 		}
+		rows = visibleTasks(rows, user);
 		if (maxRows > 0 && rows.size() > maxRows) {
 			rows = new ArrayList<>(rows.subList(0, maxRows));
 		}
@@ -582,6 +643,7 @@ public class MobilePmsService {
 	public Map<String, Object> reassignTask(int taskId, String assignedTo, String assigneeId,
 			MobileUserClaims user, Long expectedRevision) {
 		DaywiseTask task = requireTaskForUpdate(taskId, user, expectedRevision);
+		requireLegacyTask(taskId, "Update the enrollment before reassigning this task");
 		if (!canManageTask(task, user)) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 					"Only the assigner, team leader, manager, or admin can reassign this task");
@@ -624,7 +686,7 @@ public class MobilePmsService {
 		} else {
 			rows.removeIf(task -> !canAccessTask(task, user));
 		}
-		return toTaskMaps(rows);
+		return toTaskMaps(rows, user);
 	}
 
 	@Transactional(readOnly = true)
@@ -806,7 +868,7 @@ public class MobilePmsService {
 			summary.recordTask(t);
 		}
 		Map<String, Object> detail = summary.toMap();
-		detail.put("tasks", toTaskMaps(tasks));
+		detail.put("tasks", toTaskMaps(tasks, user));
 		return detail;
 	}
 
@@ -1084,6 +1146,7 @@ public class MobilePmsService {
 			MobileUserClaims user, Long expectedRevision) {
 		String newStatus = reqField(body, "status");
 		DaywiseTask task = requireTaskForUpdate(taskId, user, expectedRevision);
+		requireLegacyTask(taskId, "Use the completion workflow to change this task status");
 		String fullname = requireFullname(user);
 		if (!canManageTask(task, user)
 				&& !isTaskAssignee(task, user)) {
@@ -1145,6 +1208,7 @@ public class MobilePmsService {
 
 	public Map<String, Object> deleteTask(int taskId, MobileUserClaims user) {
 		DaywiseTask task = requireTaskForUpdate(taskId, user, null);
+		requireLegacyTask(taskId, "A task enrolled in completion approval cannot be deleted");
 		if (!canManageTask(task, user)) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 					"Only a manager, team leader, assigner, or admin can delete tasks");
@@ -1472,17 +1536,22 @@ public class MobilePmsService {
 	}
 
 	private DaywiseTask requireAuthorizedTask(int taskId, MobileUserClaims user) {
-		return checkTaskAccess(currentSession().get(DaywiseTask.class, taskId), user, false);
+		return requireAuthorizedTask(taskId, user, false);
+	}
+
+	private DaywiseTask requireAuthorizedTask(int taskId, MobileUserClaims user, boolean lock) {
+		return checkTaskAccess(
+				currentSession().get(DaywiseTask.class, taskId, lock ? LockMode.PESSIMISTIC_WRITE : LockMode.NONE),
+				user, false, lock);
 	}
 
 	private DaywiseTask requireTaskForUpdate(int taskId, MobileUserClaims user, Long expectedRevision) {
-		DaywiseTask task = checkTaskAccess(
-				currentSession().get(DaywiseTask.class, taskId, LockMode.PESSIMISTIC_WRITE), user, false);
+		DaywiseTask task = requireAuthorizedTask(taskId, user, true);
 		assertTaskRevision(task, expectedRevision);
 		return task;
 	}
 
-	private DaywiseTask checkTaskAccess(DaywiseTask task, MobileUserClaims user, boolean allowEscalation) {
+	private DaywiseTask checkTaskAccess(DaywiseTask task, MobileUserClaims user, boolean allowEscalation, boolean lock) {
 		if (task == null) {
 			throw new MobileApiException(HttpStatus.NOT_FOUND, "task_not_found", "Task not found");
 		}
@@ -1490,11 +1559,21 @@ public class MobilePmsService {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 					"Task is outside the authenticated company scope");
 		}
-		if (!canAccessTask(task, user) && !(allowEscalation && canReadEscalatedTask(task, user))) {
+		Scope scope = completions.scope(task.getSR_NO(), lock);
+		boolean allowed = scope != null
+				? scope.canRead(completions.actor(user))
+				: (canAccessTask(task, user) || (allowEscalation && canReadEscalatedTask(task, user)));
+		if (!allowed) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 					"You do not have access to this task");
 		}
 		return task;
+	}
+
+	private void requireLegacyTask(int taskId, String message) {
+		if (completions.scope(taskId, true) != null) {
+			throw MobileTaskCompletionService.conflict(message);
+		}
 	}
 
 	private boolean canAccessTask(DaywiseTask task, MobileUserClaims user) {
@@ -1579,12 +1658,53 @@ public class MobilePmsService {
 		return nonEmptyOrDefault(task.getCUSTOMERNAME(), "TASK") + "-" + task.getSR_NO();
 	}
 
-	private List<Map<String, Object>> toTaskMaps(List<DaywiseTask> tasks) {
+	private Map<Integer, Scope> completionScopes(List<DaywiseTask> tasks) {
+		List<Integer> ids = new ArrayList<>(tasks.size());
+		for (DaywiseTask task : tasks) {
+			ids.add(task.getSR_NO());
+		}
+		return completions.scopes(ids);
+	}
+
+	private List<DaywiseTask> visibleTasks(List<DaywiseTask> tasks, MobileUserClaims user) {
+		Map<Integer, Scope> scopes = completionScopes(tasks);
+		if (scopes.isEmpty()) {
+			return tasks;
+		}
+		Actor actor = completions.actor(user);
+		List<DaywiseTask> visible = new ArrayList<>(tasks.size());
+		for (DaywiseTask task : tasks) {
+			Scope scope = scopes.get(task.getSR_NO());
+			if (scope == null || scope.canRead(actor)) {
+				visible.add(task);
+			}
+		}
+		return visible;
+	}
+
+	private List<Map<String, Object>> toTaskMaps(List<DaywiseTask> tasks, MobileUserClaims user) {
+		Map<Integer, Scope> scopes = completionScopes(tasks);
+		Actor actor = scopes.isEmpty() ? null : completions.actor(user);
 		List<Map<String, Object>> list = new ArrayList<>(tasks.size());
 		for (DaywiseTask task : tasks) {
-			list.add(toTaskMap(task));
+			Scope scope = scopes.get(task.getSR_NO());
+			if (scope == null || scope.canRead(actor)) {
+				list.add(taskWithCompletion(task, scope, actor));
+			}
 		}
 		return list;
+	}
+
+	private Map<String, Object> taskWithCompletion(DaywiseTask task, Scope scope, Actor actor) {
+		Map<String, Object> map = toTaskMap(task);
+		if (scope != null) {
+			map.put("reassignable", false);
+			Map<String, Object> completion = completions.view(scope, task, actor);
+			if (completion != null) {
+				map.put("completion", completion);
+			}
+		}
+		return map;
 	}
 
 	private Map<String, Object> toTaskMap(DaywiseTask task) {
