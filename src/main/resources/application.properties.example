@@ -1,9 +1,12 @@
-# Copy to application.properties and configure for your own environment.
-# The real application.properties is excluded from Git.
+# Copy to application.properties (and application-local.properties / application-live.properties)
+# and configure for your own environment.
+# The real application*.properties files are excluded from Git.
+spring.profiles.active=local
+
 jdbc.driverClassName = com.mysql.cj.jdbc.Driver
-jdbc.url = jdbc:mysql://localhost:3306/scm
-jdbc.username = scm_user
-jdbc.password =
+jdbc.url = ${spring.datasource.url}
+jdbc.username = ${spring.datasource.username}
+jdbc.password = ${spring.datasource.password}
 hibernate.dialect = org.hibernate.dialect.MySQLDialect
 spring.jpa.hibernate.ddl-auto = update
 hibernate.show_sql = true

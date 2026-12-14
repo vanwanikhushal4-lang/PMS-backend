@@ -55,7 +55,9 @@ class MobileTaskCompletionTest {
 	private final MobileUserClaims outsider = user("lead", "Lead", "Beta", "MD");
 	private SessionFactory sessions;
 	private TransactionTemplate transactions;
+	private DataSource dataSource;
 	private JdbcTemplate jdbc;
+	private HibernateTransactionManager txManager;
 	private MobileTaskCompletionService approvals;
 	private MobilePmsService pms;
 	private MobileOverdueNotificationService overdue;
@@ -95,6 +97,8 @@ class MobileTaskCompletionTest {
 		sessions = builder.buildSessionFactory();
 		HibernateTransactionManager manager = new HibernateTransactionManager(sessions);
 		manager.afterPropertiesSet();
+		txManager = manager;
+		dataSource = source;
 		transactions = new TransactionTemplate(manager);
 		jdbc = new JdbcTemplate(source);
 		approvals = new MobileTaskCompletionService(source, true);
@@ -324,7 +328,7 @@ class MobileTaskCompletionTest {
 	void overdueAdminEscalationMarksCompletionAndRequiresManagerApproval() {
 		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '3' WHERE LOGINID = 1");
 		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE) VALUES"
-				+ " (5,'Alpha','admin','AdminUser','true','Admin')");
+				+ " (5,'Alpha','md','MDUser','true','MD')");
 		int projectId = createTestProject("2");
 		String overdueDueAt = Instant.now().minus(4, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS).toString();
 		MobileCreateTaskRequest req = taskRequest(projectId, "1", null, overdueDueAt, "Overdue Escalation");
@@ -401,6 +405,135 @@ class MobileTaskCompletionTest {
 		Map<String, Object> rerun = reconciliation.reconcileOpenTasks("Alpha", false, List.of(22), List.of(20, 21, 22));
 		assertEquals(0, rerun.get("enrolledCount"));
 		assertEquals(1, rerun.get("alreadyEnrolledCount"));
+	}
+
+	@Test
+	void createTaskValidatesManagerIdAndHandlesManagerMatchingTeamLead() {
+		int projectId = createTestProject("2");
+		int beforeCount = jdbc.queryForObject("SELECT COUNT(*) FROM DaywiseTask", Integer.class);
+
+		MobileCreateTaskRequest badMgr = taskRequest(projectId, "1", "2", "2026-12-20T10:00:00Z", "Self Manager");
+		badMgr.setManagerId("1");
+		assertEquals(HttpStatus.BAD_REQUEST, assertThrows(MobileApiException.class, () ->
+				inTransaction(() -> pms.createTask(badMgr, manager, "mgr-bad-1"))).getStatus());
+
+		MobileCreateTaskRequest leadAsMgr = taskRequest(projectId, "1", "2", "2026-12-20T10:00:00Z", "Lead Manager");
+		leadAsMgr.setManagerId("2");
+		assertEquals(HttpStatus.BAD_REQUEST, assertThrows(MobileApiException.class, () ->
+				inTransaction(() -> pms.createTask(leadAsMgr, manager, "mgr-bad-2"))).getStatus());
+
+		MobileCreateTaskRequest crossMgr = taskRequest(projectId, "1", "2", "2026-12-20T10:00:00Z", "Cross Manager");
+		crossMgr.setManagerId("4");
+		assertEquals(HttpStatus.BAD_REQUEST, assertThrows(MobileApiException.class, () ->
+				inTransaction(() -> pms.createTask(crossMgr, manager, "mgr-bad-3"))).getStatus());
+
+		assertEquals(beforeCount, jdbc.queryForObject("SELECT COUNT(*) FROM DaywiseTask", Integer.class));
+
+		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '2' WHERE LOGINID = 1");
+		MobileCreateTaskRequest sameLeadAndReportingMgr = taskRequest(
+				projectId, "1", "2", "2026-12-20T10:00:00Z", "Lead Covers Reporting");
+		Map<String, Object> created = inTransaction(() -> pms.createTask(sameLeadAndReportingMgr, manager, "mgr-lead-ok"));
+		int taskId = ((Number) created.get("id")).intValue();
+		Map<String, Object> row = jdbc.queryForMap(
+				"SELECT lead_id, manager_id FROM mobile_task_completion WHERE task_id = ?", taskId);
+		assertEquals(2, ((Number) row.get("lead_id")).intValue());
+		assertEquals(null, row.get("manager_id"));
+
+		MobileCreateTaskRequest explicitMgr = taskRequest(projectId, "1", "2", "2026-12-20T10:00:00Z", "Explicit Manager");
+		explicitMgr.setManagerId("3");
+		Map<String, Object> createdWithMgr = inTransaction(() -> pms.createTask(explicitMgr, manager, "mgr-explicit-ok"));
+		int taskWithMgrId = ((Number) createdWithMgr.get("id")).intValue();
+		assertEquals(3, jdbc.queryForObject(
+				"SELECT manager_id FROM mobile_task_completion WHERE task_id = ?", Integer.class, taskWithMgrId));
+	}
+
+	@Test
+	void enrolledTasksBlockLegacyMutationsAndWorkLogFollowsStage() {
+		int projectId = createTestProject("2");
+		MobileCreateTaskRequest req = taskRequest(projectId, "1", "2", "2026-12-20T10:00:00Z", "Stage Guards");
+		Map<String, Object> created = inTransaction(() -> pms.createTask(req, manager, "guard-1"));
+		int taskId = ((Number) created.get("id")).intValue();
+
+		inTransaction(() -> pms.addWorkLog(taskId, "Initial work", developer));
+		assertEquals(HttpStatus.CONFLICT, assertThrows(MobileApiException.class, () ->
+				inTransaction(() -> pms.completeTask(taskId, developer))).getStatus());
+		assertEquals(HttpStatus.CONFLICT, assertThrows(MobileApiException.class, () ->
+				inTransaction(() -> pms.reassignTask(taskId, "Lead", "2", manager, null))).getStatus());
+		assertEquals(HttpStatus.CONFLICT, assertThrows(MobileApiException.class, () ->
+				inTransaction(() -> pms.updateTaskStatus(taskId, Map.of("status", "Completed"), manager))).getStatus());
+		assertEquals(HttpStatus.CONFLICT, assertThrows(MobileApiException.class, () ->
+				inTransaction(() -> pms.deleteTask(taskId, manager))).getStatus());
+
+		advance(taskId, "0", "guard-sub-1", "submit", null, developer);
+		assertEquals(HttpStatus.FORBIDDEN, assertThrows(MobileApiException.class, () ->
+				inTransaction(() -> pms.addWorkLog(taskId, "During review", developer))).getStatus());
+
+		advance(taskId, "1", "guard-ret-1", "return", "Need details", lead);
+		inTransaction(() -> pms.addWorkLog(taskId, "Updated after return", developer));
+	}
+
+	@Test
+	void nonUniqueNameBackfilledTasksStayVisibleInPersonalQueuesAndScopedByCompany() {
+		int alphaProject = createTestProject("3");
+		inTransaction(() -> {
+			DaywiseTask alphaTask = new DaywiseTask();
+			alphaTask.setSR_NO(30);
+			alphaTask.setTask_ID("ALPHA-30");
+			alphaTask.setPROJECT_ID(alphaProject);
+			alphaTask.setSTATUS("Pending");
+			alphaTask.setDEVELOPER_NAME("Lead");
+			alphaTask.setTEAM_LEADER("Manager");
+			alphaTask.setASSIGNBY("Manager");
+			sessions.getCurrentSession().save(alphaTask);
+
+			DaywiseTask betaTask = new DaywiseTask();
+			betaTask.setSR_NO(31);
+			betaTask.setTask_ID("BETA-31");
+			betaTask.setSTATUS("Pending");
+			betaTask.setDEVELOPER_NAME("Lead");
+			betaTask.setASSIGNBY("Outsider");
+			sessions.getCurrentSession().save(betaTask);
+
+			MobileTaskApiState betaState = new MobileTaskApiState();
+			betaState.setTaskSrNo(31);
+			betaState.setCompany("Beta");
+			betaState.setActorLoginId(4);
+			betaState.setAssigneeLoginId(4);
+			betaState.setRevision(1L);
+			betaState.setCreatedAt(java.time.LocalDateTime.now());
+			betaState.setUpdatedAt(java.time.LocalDateTime.now());
+			sessions.getCurrentSession().save(betaState);
+			return null;
+		});
+		jdbc.update("INSERT INTO mobile_task_completion (task_id, company_name, assignee_id, lead_id, manager_id, assigner_id)"
+				+ " VALUES (30,'Alpha',2,3,NULL,3)");
+
+		List<Map<String, Object>> leadAssignedToMe = inTransaction(() -> pms.getAssignedToMe(lead));
+		assertTrue(leadAssignedToMe.stream().anyMatch(row -> Integer.valueOf(30).equals(row.get("id"))
+				&& "OPEN".equals(completion(row).get("stage"))));
+		assertFalse(leadAssignedToMe.stream().anyMatch(row -> Integer.valueOf(31).equals(row.get("id"))));
+
+		Map<String, Object> alphaReconcile = reconciliation.reconcileOpenTasks("Alpha", true, null, List.of(30, 31));
+		assertEquals(0, alphaReconcile.get("unresolvedCount"));
+		assertEquals(1, alphaReconcile.get("alreadyEnrolledCount"));
+	}
+
+	@Test
+	void disabledCompletionFeatureLeavesCreationLegacyAndRejectsReconciliation() {
+		MobileTaskCompletionService disabledApprovals = new MobileTaskCompletionService(dataSource, false);
+		MobilePmsService legacyPms = new MobilePmsService(sessions, disabledApprovals);
+		MobileTaskCompletionReconciliationService disabledReconciliation =
+				new MobileTaskCompletionReconciliationService(sessions, txManager, disabledApprovals);
+
+		int projectId = createTestProject("2");
+		MobileCreateTaskRequest req = taskRequest(projectId, "1", null, "2026-12-20T10:00:00Z", "Legacy Mode");
+		Map<String, Object> created = inTransaction(() -> legacyPms.createTask(req, manager, "disabled-1"));
+		int taskId = ((Number) created.get("id")).intValue();
+		assertFalse(created.containsKey("completion"));
+		assertEquals(0, jdbc.queryForObject(
+				"SELECT COUNT(*) FROM mobile_task_completion WHERE task_id = ?", Integer.class, taskId));
+		assertEquals(HttpStatus.CONFLICT, assertThrows(MobileApiException.class, () ->
+				disabledReconciliation.reconcileOpenTasks("Alpha", false, null, null)).getStatus());
 	}
 
 	private int createTestProject(String teamLeadId) {

@@ -3,19 +3,29 @@ package com.velox.itsm.api;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.hibernate.Query;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.velox.itsm.api.MobileHierarchyResolver.DirectoryGraph;
+import com.velox.itsm.api.MobileHierarchyResolver.HierarchyPage;
+import com.velox.itsm.api.MobileHierarchyResolver.ScopeResult;
+import com.velox.itsm.api.MobileOpaqueCursor.CursorBinding;
+import com.velox.itsm.model.MobileProjectApiState;
 import com.velox.itsm.model.loginmaster;
 import com.velox.itsm.model.usermaster;
 
@@ -31,9 +41,21 @@ public class MobileUserService {
 	private static final Pattern PHONE_PATTERN = Pattern.compile("^[0-9+\\-()\\s]{7,20}$");
 
 	private final SessionFactory sessionFactory;
+	private final MobileHierarchyResolver hierarchyResolver;
+	private final MobileOpaqueCursor opaqueCursor;
 
 	public MobileUserService(SessionFactory sessionFactory) {
+		this(sessionFactory, new MobileHierarchyResolver(), new MobileOpaqueCursor());
+	}
+
+	@Autowired
+	public MobileUserService(
+			SessionFactory sessionFactory,
+			MobileHierarchyResolver hierarchyResolver,
+			MobileOpaqueCursor opaqueCursor) {
 		this.sessionFactory = sessionFactory;
+		this.hierarchyResolver = hierarchyResolver;
+		this.opaqueCursor = opaqueCursor;
 	}
 
 	public Map<String, Object> createUser(MobileCreateUserRequest req, MobileUserClaims actor) {
@@ -115,37 +137,29 @@ public class MobileUserService {
 	@Transactional(readOnly = true)
 	@SuppressWarnings("unchecked")
 	public List<Map<String, Object>> listUsers(MobileUserClaims actor, String q, String roleFilter) {
-		String company = trimOrEmpty(actor.getCompany());
+		loginmaster actorAccount = findCurrentManager(actor);
+		String company = trimOrEmpty(actorAccount.getCOMPANY());
 		String term = trimOrEmpty(q).toLowerCase(Locale.ROOT);
 		String role = trimOrEmpty(roleFilter);
-		boolean selfOnly = "User".equalsIgnoreCase(trimOrEmpty(actor.getRole()));
 
-		StringBuilder hql = new StringBuilder("FROM loginmaster WHERE 1=1 ");
-		if (!company.isEmpty()) {
-			hql.append("AND COMPANY = :company ");
-		}
-		if (selfOnly) {
-			hql.append("AND USERNAME = :selfUsername ");
-		}
-		if (!role.isEmpty()) {
-			hql.append("AND LOWER(ROLE_TYPE) = :roleFilter ");
-		}
-		hql.append("ORDER BY FULL_NAME ASC, USERNAME ASC");
+		List<loginmaster> companyUsers = currentSession().createQuery(
+				"FROM loginmaster WHERE LOWER(COMPANY) = LOWER(:company) ORDER BY FULL_NAME ASC, USERNAME ASC",
+				loginmaster.class)
+				.setParameter("company", company)
+				.list();
 
-		Query query = currentSession().createQuery(hql.toString());
-		if (!company.isEmpty()) {
-			query.setParameter("company", company);
-		}
-		if (selfOnly) {
-			query.setParameter("selfUsername", actor.getUsername());
-		}
-		if (!role.isEmpty()) {
-			query.setParameter("roleFilter", role.toLowerCase(Locale.ROOT));
-		}
+		DirectoryGraph graph = hierarchyResolver.buildGraph(company, companyUsers);
+		ScopeResult scope = hierarchyResolver.resolveDirectoryScope(
+				actorAccount, graph, loadCompanyProjects(company), loadProjectAssigneesByProject(company));
 
-		List<loginmaster> rows = query.list();
 		List<Map<String, Object>> result = new ArrayList<>();
-		for (loginmaster lm : rows) {
+		for (loginmaster lm : companyUsers) {
+			if (!scope.memberIds.contains(lm.getLOGINID())) {
+				continue;
+			}
+			if (!role.isEmpty() && !role.equalsIgnoreCase(trimOrEmpty(lm.getROLE_TYPE()))) {
+				continue;
+			}
 			if (!term.isEmpty()) {
 				String hay = (trimOrEmpty(lm.getUSERNAME()) + " "
 						+ trimOrEmpty(lm.getFULL_NAME()) + " "
@@ -162,6 +176,65 @@ public class MobileUserService {
 			result.add(toUserSummaryMap(lm));
 		}
 		return result;
+	}
+
+	@Transactional(readOnly = true)
+	public Map<String, Object> getMyTeam(MobileUserClaims actor, String afterCursor) {
+		loginmaster actorAccount = findCurrentManager(actor);
+		String company = trimOrEmpty(actorAccount.getCOMPANY());
+
+		List<loginmaster> companyUsers = currentSession().createQuery(
+				"FROM loginmaster WHERE LOWER(COMPANY) = LOWER(:company) ORDER BY LOGINID ASC",
+				loginmaster.class)
+				.setParameter("company", company)
+				.list();
+		DirectoryGraph graph = hierarchyResolver.buildGraph(company, companyUsers);
+		ScopeResult scope = hierarchyResolver.resolveDirectoryScope(
+				actorAccount, graph, loadCompanyProjects(company), loadProjectAssigneesByProject(company));
+
+		CursorBinding binding = CursorBinding.forDirectory(company, actorAccount.getLOGINID(), scope.scope);
+		Integer afterId = opaqueCursor.decode(afterCursor, binding);
+		HierarchyPage page = hierarchyResolver.paginateHierarchy(
+				scope,
+				graph,
+				afterId,
+				MobileHierarchyResolver.DEFAULT_PAGE_SIZE,
+				MobileHierarchyResolver.MAX_ANCESTORS);
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("scope", page.scope);
+		response.put("total", page.total);
+		response.put("ancestors", page.ancestors);
+		response.put("items", page.items);
+		response.put("nextCursor", page.nextLastId == null ? null : opaqueCursor.encode(page.nextLastId, binding));
+		return response;
+	}
+
+	private List<MobileProjectApiState> loadCompanyProjects(String company) {
+		return currentSession().createQuery(
+				"FROM MobileProjectApiState WHERE LOWER(company) = LOWER(:company) ORDER BY projectSrNo ASC",
+				MobileProjectApiState.class)
+				.setParameter("company", company)
+				.list();
+	}
+
+	@SuppressWarnings("unchecked")
+	private Map<Integer, Set<Integer>> loadProjectAssigneesByProject(String company) {
+		List<Object[]> rows = currentSession().createQuery(
+				"SELECT t.PROJECT_ID, s.assigneeLoginId FROM DaywiseTask t, MobileTaskApiState s "
+						+ "WHERE t.SR_NO = s.taskSrNo AND t.PROJECT_ID IS NOT NULL "
+						+ "AND LOWER(s.company) = LOWER(:company) AND s.assigneeLoginId IS NOT NULL")
+				.setParameter("company", company)
+				.list();
+		Map<Integer, Set<Integer>> map = new HashMap<>();
+		for (Object[] row : rows) {
+			Integer projectId = (Integer) row[0];
+			Integer assigneeId = (Integer) row[1];
+			if (projectId != null && assigneeId != null) {
+				map.computeIfAbsent(projectId, k -> new HashSet<>()).add(assigneeId);
+			}
+		}
+		return map;
 	}
 
 	@Transactional(readOnly = true)

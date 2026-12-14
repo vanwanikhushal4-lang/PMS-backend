@@ -114,10 +114,14 @@ public class MobileOverdueNotificationService {
 	/** Runs only after an operator explicitly enables overdue reminders in configuration. */
 	@Scheduled(fixedDelayString = "${pms.notifications.overdue.scan-ms:60000}")
 	public void scanOverdueTasks() {
+		scanOverdueTasks(LocalDateTime.now(ZoneOffset.UTC));
+	}
+
+	void scanOverdueTasks(LocalDateTime now) {
 		if (!enabled) {
 			return;
 		}
-		LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+		LocalDateTime effectiveNow = now == null ? LocalDateTime.now(ZoneOffset.UTC) : now;
 		int afterId = 0;
 		List<DaywiseTask> tasks;
 		do {
@@ -129,7 +133,7 @@ public class MobileOverdueNotificationService {
 			for (DaywiseTask task : tasks) {
 				afterId = task.getSR_NO();
 				LocalDateTime due = parseDeadline(task.getEND_DATE());
-				if (due != null && due.isBefore(now)) dispatchOverdueTask(task, now);
+				if (due != null && due.isBefore(effectiveNow)) dispatchOverdueTask(task, effectiveNow);
 			}
 		} while (tasks.size() == 500);
 	}
@@ -150,18 +154,18 @@ public class MobileOverdueNotificationService {
 		if (project != null && !company.equalsIgnoreCase(project.getCompany())) return;
 		loginmaster assignee = assignment == null ? null : activeEmployee(assignment.getAssigneeLoginId(), company);
 		String deadlineKey = effectiveDeadlineKey(task, due);
-		long overdueDays = java.time.Duration.between(due, now).toDays();
+		long overdueHours = java.time.Duration.between(due, now).toHours();
 		createInAppEvent(task, due, deadlineKey, company, "ASSIGNEE", assignee, now);
-		if (overdueDays >= 1) {
+		if (overdueHours >= 24) {
 			createInAppEvent(task, due, deadlineKey, company, "TEAM_LEAD",
 					project == null ? null : activeEmployee(project.getTeamLeadLoginId(), company), now);
 		}
-		if (overdueDays >= 2) {
-			createInAppEvent(task, due, deadlineKey, company, "REPORTING_MANAGER",
-					assignee == null ? null : resolveReportingManager(assignee), now);
+		if (overdueHours >= 48) {
+			createInAppEvent(task, due, deadlineKey, company, "PROJECT_MANAGER",
+					project == null ? null : activeEmployee(project.getProjectManagerLoginId(), company), now);
 		}
-		if (overdueDays >= 3) {
-			createInAppEvent(task, due, deadlineKey, company, "ADMIN", resolveUniqueRole("Admin", company), now);
+		if (overdueHours >= 72) {
+			createInAppEvent(task, due, deadlineKey, company, "MD", resolveUniqueRole("MD", company), now);
 		}
 	}
 
@@ -196,14 +200,19 @@ public class MobileOverdueNotificationService {
 		List<Map<String, Object>> result = new ArrayList<>();
 		for (TaskOverdueDelivery row : rows) {
 			Map<String, Object> item = new LinkedHashMap<>();
+			String stage = trim(row.getStage());
+			String createdAtIso = row.getCreatedAt() == null ? ""
+					: row.getCreatedAt().atOffset(ZoneOffset.UTC).toString();
 			item.put("id", row.getEventKey());
-			item.put("type", "TASK_OVERDUE");
-			item.put("stage", row.getStage());
+			item.put("eventId", row.getEventKey());
+			item.put("type", "ASSIGNEE".equals(stage) ? "TASK_OVERDUE" : "TASK_OVERDUE_ESCALATION");
+			item.put("stage", stage);
 			item.put("taskId", row.getTaskSrNo());
 			item.put("taskKey", row.getTaskKey());
 			item.put("title", "Overdue task: " + row.getTaskKey());
 			item.put("message", row.getMessage());
-			item.put("timestamp", row.getCreatedAt() == null ? "" : row.getCreatedAt().toString());
+			item.put("createdAt", createdAtIso);
+			item.put("timestamp", createdAtIso);
 			item.put("link", "/api/mobile/tasks/" + row.getTaskSrNo());
 			result.add(item);
 		}
@@ -257,7 +266,7 @@ public class MobileOverdueNotificationService {
 		if ("ASSIGNEE".equals(stage)) {
 			deliverAssigneeEmail(task, due, company, recipient, taskKey, deadlineKey, now);
 			recordPushDeliveryState(task, due, company, recipient, taskKey, deadlineKey, now);
-		} else if (completions != null && "ADMIN".equals(stage)) {
+		} else if (completions != null && ("MD".equals(stage) || "ADMIN".equals(stage))) {
 			completions.markAdminEscalated(task.getSR_NO(), now.atOffset(ZoneOffset.UTC).toString());
 		}
 	}

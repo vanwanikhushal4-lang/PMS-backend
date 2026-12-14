@@ -9,6 +9,7 @@ import javax.servlet.http.HttpServletRequest;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -37,16 +38,25 @@ public class MobileAuthController {
 	private final MobileAuthService authService;
 	private final MobileUserService userService;
 	private final MobileTaskCompletionService completions;
+	private final MobileCapabilityService capabilities;
 
 	public MobileAuthController(LoginService loginService, LoginDao loginDao,
 			JwtService jwtService, MobileAuthService authService, MobileUserService userService,
 			MobileTaskCompletionService completions) {
+		this(loginService, loginDao, jwtService, authService, userService, completions, null);
+	}
+
+	@Autowired
+	public MobileAuthController(LoginService loginService, LoginDao loginDao,
+			JwtService jwtService, MobileAuthService authService, MobileUserService userService,
+			MobileTaskCompletionService completions, MobileCapabilityService capabilities) {
 		this.loginService = loginService;
 		this.loginDao = loginDao;
 		this.jwtService = jwtService;
 		this.authService = authService;
 		this.userService = userService;
 		this.completions = completions;
+		this.capabilities = capabilities;
 	}
 
 	@PostMapping("/login")
@@ -165,7 +175,7 @@ public class MobileAuthController {
 		body.put("branch", claims.getBranch());
 		body.put("department", claims.getDepartment());
 		body.put("group", claims.getGroup());
-		body.put("permissions", completions.permissions(claims));
+		body.put("permissions", resolvedPermissions(claims));
 		return body;
 	}
 
@@ -175,7 +185,14 @@ public class MobileAuthController {
 		return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new MobileUserClaims(
 				claims.getUsername(), claims.getFullname(), claims.getRole(), claims.getCompany(),
 				claims.getCompanyCode(), claims.getDesignation(), claims.getBranch(), claims.getDepartment(),
-				claims.getGroup(), completions.permissions(claims)));
+				claims.getGroup(), resolvedPermissions(claims)));
+	}
+
+	private List<String> resolvedPermissions(MobileUserClaims claims) {
+		if (capabilities != null) {
+			return capabilities.resolvePermissions(claims);
+		}
+		return completions != null ? completions.permissions(claims) : claims.getPermissions();
 	}
 
 	@GetMapping("/profile")

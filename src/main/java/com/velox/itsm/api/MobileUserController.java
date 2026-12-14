@@ -60,4 +60,14 @@ public class MobileUserController {
 				.cacheControl(CacheControl.noStore())
 				.body(userService.getDirectReports(actor, q, cursor, limit));
 	}
+
+	@GetMapping("/me/team")
+	public ResponseEntity<Map<String, Object>> myTeam(
+			@RequestParam(value = "after", required = false) String after,
+			HttpServletRequest request) {
+		MobileUserClaims actor = JwtAuthInterceptor.requireUser(request);
+		return ResponseEntity.ok()
+				.cacheControl(CacheControl.noStore())
+				.body(userService.getMyTeam(actor, after));
+	}
 }

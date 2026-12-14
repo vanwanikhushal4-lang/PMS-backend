@@ -162,8 +162,16 @@ public class MobileDocumentController {
 	public ResponseEntity<List<Map<String, Object>>> listKickoffs(
 			@RequestParam(value = "status", required = false) String status,
 			HttpServletRequest request) {
-		JwtAuthInterceptor.requireUser(request);
-		return noStore(documentService.listKickoffs(status));
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return noStore(documentService.listKickoffs(status, user));
+	}
+
+	@GetMapping("/kickoffs/people-options")
+	public ResponseEntity<Map<String, Object>> kickoffPeopleOptions(
+			@RequestParam(value = "q", required = false) String q,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return noStore(documentService.getKickoffPeopleOptions(user, q));
 	}
 
 	@PostMapping("/kickoffs")
@@ -180,8 +188,8 @@ public class MobileDocumentController {
 	public ResponseEntity<Map<String, Object>> getKickoff(
 			@PathVariable("id") int id,
 			HttpServletRequest request) {
-		JwtAuthInterceptor.requireUser(request);
-		return MobileApiResponses.okData(documentService.getKickoff(id));
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return MobileApiResponses.okData(documentService.getKickoff(id, user));
 	}
 
 	@PatchMapping("/kickoffs/{id}/status")

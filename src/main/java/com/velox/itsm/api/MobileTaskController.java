@@ -64,9 +64,15 @@ public class MobileTaskController {
 	public ResponseEntity<Map<String, Object>> assignOptions(
 			@RequestParam(value = "q", required = false) String query,
 			@RequestParam(value = "projectId", required = false) Integer projectId,
+			@RequestParam(value = "scope", required = false) String scope,
+			@RequestParam(value = "after", required = false) String after,
+			@RequestParam(value = "taskId", required = false) Integer taskId,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
-		return noStore(pmsService.getAssignOptions(user, query, projectId));
+		if (scope == null && after == null && taskId == null) {
+			return noStore(pmsService.getAssignOptions(user, query, projectId));
+		}
+		return noStore(pmsService.getAssignOptions(user, query, projectId, scope, after, taskId));
 	}
 
 	@PostMapping

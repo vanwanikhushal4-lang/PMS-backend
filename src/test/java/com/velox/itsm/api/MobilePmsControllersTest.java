@@ -19,6 +19,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -75,11 +76,14 @@ class MobilePmsControllersTest {
 				.header("Authorization", tokenFor("pm1", "Head_Projects"))
 				.header("Idempotency-Key", "create-once")
 				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"projectId\":84,\"assigneeId\":217,\"dueAt\":\"2026-12-18T18:00:00+05:30\",\"module\":\"VPN failover\"}"))
+				.content("{\"projectId\":84,\"assigneeId\":217,\"teamLeadId\":105,\"managerId\":108,\"dueAt\":\"2026-12-18T18:00:00+05:30\",\"module\":\"VPN failover\"}"))
 				.andExpect(status().isCreated())
 				.andExpect(jsonPath("$.id").value(9012))
 				.andExpect(jsonPath("$.reference").value("TSK-9012"));
-		verify(pmsService).createTask(any(MobileCreateTaskRequest.class), any(), eq("create-once"));
+		ArgumentCaptor<MobileCreateTaskRequest> createCaptor = ArgumentCaptor.forClass(MobileCreateTaskRequest.class);
+		verify(pmsService).createTask(createCaptor.capture(), any(), eq("create-once"));
+		org.junit.jupiter.api.Assertions.assertEquals("105", createCaptor.getValue().getTeamLeadId());
+		org.junit.jupiter.api.Assertions.assertEquals("108", createCaptor.getValue().getManagerId());
 
 		mockMvc.perform(get("/api/mobile/tasks/assign-options")
 				.param("projectId", "84")

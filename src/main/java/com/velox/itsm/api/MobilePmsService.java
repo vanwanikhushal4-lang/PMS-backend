@@ -6,6 +6,7 @@ import static com.velox.itsm.api.MobileAdminSupport.optField;
 import static com.velox.itsm.api.MobileAdminSupport.reqField;
 import static com.velox.itsm.api.MobileAdminSupport.requireEntity;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.Instant;
@@ -14,24 +15,35 @@ import java.time.format.DateTimeFormatter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 import org.hibernate.LockMode;
 import org.hibernate.Query;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.velox.itsm.api.MobileHierarchyResolver.DirectoryGraph;
+import com.velox.itsm.api.MobileHierarchyResolver.HierarchyPage;
+import com.velox.itsm.api.MobileHierarchyResolver.ScopeResult;
+import com.velox.itsm.api.MobileOpaqueCursor.CursorBinding;
 import com.velox.itsm.api.MobileTaskCompletionService.Actor;
 import com.velox.itsm.api.MobileTaskCompletionService.Scope;
 import com.velox.itsm.model.DaywiseTask;
 import com.velox.itsm.model.MainTaskDetails;
 import com.velox.itsm.model.MobileProjectApiState;
+import com.velox.itsm.model.MobileProjectStaffingEvent;
 import com.velox.itsm.model.MobileTaskApiState;
 import com.velox.itsm.model.ProjectData;
 import com.velox.itsm.model.ProjectNameMaster;
@@ -54,10 +66,23 @@ public class MobilePmsService {
 
 	private final SessionFactory sessionFactory;
 	private final MobileTaskCompletionService completions;
+	private final MobileHierarchyResolver hierarchyResolver;
+	private final MobileOpaqueCursor opaqueCursor;
 
 	public MobilePmsService(SessionFactory sessionFactory, MobileTaskCompletionService completions) {
+		this(sessionFactory, completions, new MobileHierarchyResolver(), new MobileOpaqueCursor());
+	}
+
+	@Autowired
+	public MobilePmsService(
+			SessionFactory sessionFactory,
+			MobileTaskCompletionService completions,
+			MobileHierarchyResolver hierarchyResolver,
+			MobileOpaqueCursor opaqueCursor) {
 		this.sessionFactory = sessionFactory;
 		this.completions = completions;
+		this.hierarchyResolver = hierarchyResolver;
+		this.opaqueCursor = opaqueCursor;
 	}
 
 	@Transactional(readOnly = true)
@@ -119,7 +144,8 @@ public class MobilePmsService {
 	public Map<String, Object> getTaskDetail(int taskId, MobileUserClaims user) {
 		DaywiseTask task = checkTaskAccess(currentSession().get(DaywiseTask.class, taskId), user, true, false);
 		Scope scope = completions.scope(taskId, false);
-		Map<String, Object> detail = taskWithCompletion(task, scope, scope == null ? null : completions.actor(user));
+		Map<String, Object> detail = taskWithCompletion(
+				task, scope, scope == null ? null : completions.actor(user), user);
 		String taskKey = resolvedTaskKey(task);
 		if (scope != null && !hasUniqueWorkLogKey(task, taskKey)) {
 			detail.put("workLog", false);
@@ -227,7 +253,7 @@ public class MobilePmsService {
 		for (Scope scope : page.subList(0, limit)) {
 			DaywiseTask task = currentSession().get(DaywiseTask.class, scope.taskId);
 			if (task != null) {
-				items.add(taskWithCompletion(task, scope, actor));
+				items.add(taskWithCompletion(task, scope, actor, user));
 			}
 		}
 		Map<String, Object> result = new LinkedHashMap<>();
@@ -318,26 +344,58 @@ public class MobilePmsService {
 	@Transactional(readOnly = true)
 	public Map<String, Object> getProjectTasksPage(int projectId, String cursor, int requestedLimit,
 			MobileUserClaims user) {
+		return getProjectTasksPage(projectId, cursor, requestedLimit, null, null, user);
+	}
+
+	@Transactional(readOnly = true)
+	public Map<String, Object> getProjectTasksPage(int projectId, String cursor, int requestedLimit,
+			String q, Integer assigneeId, MobileUserClaims user) {
 		ProjectData project = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
 		ensureProjectAccess(project, user);
-		Integer beforeId = null;
-		if (!isBlank(cursor)) {
-			try {
-				beforeId = Integer.valueOf(cursor.trim());
-				if (beforeId < 1) throw new NumberFormatException("cursor out of range");
-			} catch (NumberFormatException ex) {
-				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_cursor",
-						"cursor must be a positive task ID from the previous page");
+		loginmaster actor = requireActorAccount(user);
+		if (assigneeId != null && assigneeId <= 0) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"assigneeId must be a positive employee ID");
+		}
+		String queryFilter = trimOrEmpty(q);
+		CursorBinding binding = CursorBinding.forProjectTasks(
+				actor.getCOMPANY(), actor.getLOGINID(), projectId, assigneeId, queryFilter);
+		Integer beforeId = opaqueCursor.decode(cursor, binding);
+
+		int limit = Math.max(1, Math.min(requestedLimit, 100));
+		List<DaywiseTask> scopedTasks = queryProjectTasks(project, user);
+		String lowerQuery = queryFilter.toLowerCase(Locale.ROOT);
+
+		List<DaywiseTask> filtered = new ArrayList<>();
+		for (DaywiseTask row : scopedTasks) {
+			if (assigneeId != null) {
+				Integer taskAssigneeId = resolvedAssigneeId(row, actor.getCOMPANY());
+				if (!assigneeId.equals(taskAssigneeId)) {
+					continue;
+				}
+			}
+			if (!lowerQuery.isEmpty() && !matchesTaskQuery(row, lowerQuery)) {
+				continue;
+			}
+			if (beforeId != null && row.getSR_NO() >= beforeId) {
+				continue;
+			}
+			filtered.add(row);
+			if (filtered.size() > limit) {
+				break;
 			}
 		}
-		int limit = Math.max(1, Math.min(requestedLimit, 100));
-		List<DaywiseTask> rows = queryProjectTasks(project, user, beforeId, limit + 1);
-		boolean hasMore = rows.size() > limit;
-		if (hasMore) rows = new ArrayList<>(rows.subList(0, limit));
+
+		boolean hasMore = filtered.size() > limit;
+		List<DaywiseTask> rows = hasMore ? new ArrayList<>(filtered.subList(0, limit)) : filtered;
 		Map<String, Object> page = new LinkedHashMap<>();
+		if (assigneeId != null) {
+			page.put("assigneeId", assigneeId);
+		}
 		page.put("items", toTaskMaps(rows, user));
 		page.put("nextCursor", hasMore && !rows.isEmpty()
-				? String.valueOf(rows.get(rows.size() - 1).getSR_NO()) : null);
+				? opaqueCursor.encode(rows.get(rows.size() - 1).getSR_NO(), binding)
+				: null);
 		return page;
 	}
 
@@ -351,17 +409,43 @@ public class MobilePmsService {
 			Integer beforeId, int maxRows) {
 		StringBuilder hql = new StringBuilder("FROM DaywiseTask WHERE PROJECT_ID = :projectId");
 		if (beforeId != null) hql.append(" AND SR_NO < :beforeId");
-		boolean fullProjectAccess = hasFullProjectAccess(project, user);
 		hql.append(" ORDER BY SR_NO DESC");
 		Query query = currentSession().createQuery(hql.toString());
 		query.setParameter("projectId", project.getSR_NO());
 		if (beforeId != null) query.setParameter("beforeId", beforeId);
 		List<DaywiseTask> rows = filterTasksForCompany(query.list(), user);
-		if (!fullProjectAccess) {
-			List<DaywiseTask> visible = new ArrayList<>();
-			for (DaywiseTask row : rows) if (canAccessTask(row, user)) visible.add(row);
-			rows = visible;
+
+		boolean companyWide = hasCompanyWideProjectAccess(user.getRole());
+		if (!companyWide) {
+			loginmaster actor = requireActorAccount(user);
+			MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, project.getSR_NO());
+			if (projectState != null) {
+				DirectoryGraph graph = hierarchyResolver.buildGraph(
+						actor.getCOMPANY(), companyDirectory(actor.getCOMPANY()));
+				Set<Integer> assigneeIds = collectProjectAssigneeIds(rows, actor.getCOMPANY());
+				ScopeResult scopeResult = hierarchyResolver.resolveProjectScope(
+						actor, projectState, graph, assigneeIds);
+				List<DaywiseTask> branchVisible = new ArrayList<>(rows.size());
+				for (DaywiseTask row : rows) {
+					Integer rowAssigneeId = resolvedAssigneeId(row, actor.getCOMPANY());
+					boolean inBranch = rowAssigneeId != null
+							&& scopeResult.visibleTaskAssigneeIds.contains(rowAssigneeId);
+					if (inBranch || isTaskAssignee(row, user)
+							|| matchesEmployeeName(row.getTESTER_NAME(), actor)
+							|| matchesEmployeeName(row.getASSIGNBY(), actor)) {
+						branchVisible.add(row);
+					}
+				}
+				rows = branchVisible;
+			} else if (!hasFullProjectAccess(project, user)) {
+				List<DaywiseTask> visible = new ArrayList<>();
+				for (DaywiseTask row : rows) {
+					if (canAccessTask(row, user)) visible.add(row);
+				}
+				rows = visible;
+			}
 		}
+
 		rows = visibleTasks(rows, user);
 		if (maxRows > 0 && rows.size() > maxRows) {
 			rows = new ArrayList<>(rows.subList(0, maxRows));
@@ -369,12 +453,55 @@ public class MobilePmsService {
 		return rows;
 	}
 
-	@SuppressWarnings("unchecked")
 	public Map<String, Object> createProject(MobileCreateProjectRequest req, MobileUserClaims user) {
+		return createProject(req, user, null);
+	}
+
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> createProject(
+			MobileCreateProjectRequest req, MobileUserClaims user, String idempotencyKey) {
 		requireProjectCreator(user, "projects.create");
 		if (req == null) {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Project payload is required");
 		}
+		String key = trimOrEmpty(idempotencyKey);
+		if (key.length() > 128) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_idempotency_key",
+					"Idempotency-Key must be at most 128 characters");
+		}
+
+		loginmaster actor = requireActorAccount(user, !key.isEmpty());
+		String payloadHash = projectPayloadHash(req);
+		if (!key.isEmpty()) {
+			List<MobileProjectApiState> prior = currentSession().createQuery(
+					"FROM MobileProjectApiState WHERE LOWER(company) = LOWER(:company) "
+							+ "AND actorLoginId = :actorId AND idempotencyKey = :key",
+					MobileProjectApiState.class)
+					.setParameter("company", actor.getCOMPANY())
+					.setParameter("actorId", actor.getLOGINID())
+					.setParameter("key", key)
+					.list();
+			if (!prior.isEmpty()) {
+				MobileProjectApiState existingState = prior.get(0);
+				if (!payloadHash.equals(existingState.getPayloadHash())) {
+					throw new MobileApiException(HttpStatus.CONFLICT, "idempotency_conflict",
+							"This Idempotency-Key was already used with a different project payload");
+				}
+				ProjectData existingPd = currentSession().get(ProjectData.class, existingState.getProjectSrNo());
+				if (existingPd == null) {
+					throw new MobileApiException(HttpStatus.CONFLICT, "idempotency_record_stale",
+							"The original project for this Idempotency-Key no longer exists");
+				}
+				ProjectSummary summary = new ProjectSummary(
+						nonEmptyOrDefault(existingPd.getCUSTOMERNAME(), "General"),
+						nonEmptyOrDefault(existingPd.getPRODUCTSUIT(), "NA"),
+						nonEmptyOrDefault(existingPd.getPRODUCTTOOL(), "NA"),
+						existingPd.getFUNCTION_NAME());
+				summary.attachProjectData(existingPd, existingState);
+				return summary.toMap();
+			}
+		}
+
 		String projectName = trimOrEmpty(req.getProjectName());
 		String customerName = trimOrEmpty(req.getCustomerName());
 		String functionName = trimOrEmpty(req.getFunctionName());
@@ -386,6 +513,37 @@ public class MobilePmsService {
 				|| productSuit.isEmpty() || productTool.isEmpty()) {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
 					"projectName, customerName, functionName, productSuit, and productTool are required");
+		}
+
+		List<loginmaster> companyUsers = companyDirectory(actor.getCOMPANY());
+		loginmaster projectManager = isBlank(req.getProjectManagerId()) ? actor
+				: resolveEmployeeById(req.getProjectManagerId(), companyUsers, true);
+		if (projectManager == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_project_manager",
+					"projectManagerId must identify one active employee in the project company");
+		}
+		boolean canPickOtherManager = "Admin".equalsIgnoreCase(user.getRole()) || "MD".equalsIgnoreCase(user.getRole());
+		if (projectManager.getLOGINID() != actor.getLOGINID() && !canPickOtherManager) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only Admin or MD can assign a different project manager");
+		}
+
+		loginmaster teamLead = null;
+		if (!isBlank(req.getTeamLeadId())) {
+			teamLead = resolveEmployeeById(req.getTeamLeadId(), companyUsers, true);
+			if (teamLead == null) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
+						"teamLeadId must identify one active employee in the project company");
+			}
+			DirectoryGraph graph = hierarchyResolver.buildGraph(actor.getCOMPANY(), companyUsers);
+			Integer leadManager = graph.managerById.get(teamLead.getLOGINID());
+			if (teamLead.getLOGINID() != projectManager.getLOGINID()
+					&& leadManager != null
+					&& !leadManager.equals(projectManager.getLOGINID())
+					&& !graph.isInSubtree(projectManager.getLOGINID(), teamLead.getLOGINID())) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"teamLeadId must belong to the project manager's managed team");
+			}
 		}
 
 		Query dupQuery = currentSession().createQuery(
@@ -419,37 +577,338 @@ public class MobilePmsService {
 		pd.setSUBMITTEDBY(requireFullname(user));
 		currentSession().save(pd);
 
-		loginmaster actor = requireActorAccount(user);
-		loginmaster projectManager = isBlank(req.getProjectManagerId()) ? actor
-				: resolveCompanyEmployee(req.getProjectManagerId(), actor.getCOMPANY(), true);
-		if (projectManager == null) {
-			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_project_manager",
-					"projectManagerId must identify one active employee in the project company");
-		}
-		if (projectManager.getLOGINID() != actor.getLOGINID()
-				&& !"Admin".equalsIgnoreCase(user.getRole()) && !"MD".equalsIgnoreCase(user.getRole())) {
-			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
-					"Only Admin or MD can assign a different project manager");
-		}
-		loginmaster teamLead = isBlank(req.getTeamLeadId()) ? null
-				: resolveCompanyEmployee(req.getTeamLeadId(), user.getCompany(), true);
-		if (!isBlank(req.getTeamLeadId()) && teamLead == null) {
-			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
-					"teamLeadId must identify one active employee in the project company");
-		}
 		LocalDateTime now = LocalDateTime.now();
 		MobileProjectApiState projectState = new MobileProjectApiState();
 		projectState.setProjectSrNo(pd.getSR_NO());
 		projectState.setCompany(actor.getCOMPANY());
+		projectState.setActorLoginId(actor.getLOGINID());
 		projectState.setProjectManagerLoginId(projectManager.getLOGINID());
 		projectState.setTeamLeadLoginId(teamLead == null ? null : teamLead.getLOGINID());
+		projectState.setIdempotencyKey(key.isEmpty() ? null : key);
+		projectState.setPayloadHash(key.isEmpty() ? null : payloadHash);
+		projectState.setRevision(1L);
 		projectState.setCreatedAt(now);
 		projectState.setUpdatedAt(now);
 		currentSession().save(projectState);
+		currentSession().flush();
 
 		ProjectSummary summary = new ProjectSummary(customerName, productSuit, productTool, functionName);
 		summary.attachProjectData(pd, projectState);
 		return summary.toMap();
+	}
+
+	@Transactional(readOnly = true)
+	public Map<String, Object> getProjectStaffingOptions(
+			String rawRole, String q, String after,
+			Integer projectManagerId, Integer projectId, MobileUserClaims user) {
+		loginmaster actor = requireActorAccount(user);
+		String role = trimOrEmpty(rawRole).toLowerCase(Locale.ROOT);
+		if (!"manager".equals(role) && !"lead".equals(role)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"role must be manager or lead");
+		}
+		boolean isCompanyAdmin = "MD".equalsIgnoreCase(user.getRole()) || "Admin".equalsIgnoreCase(user.getRole());
+		List<loginmaster> companyUsers = companyDirectory(actor.getCOMPANY());
+		DirectoryGraph graph = hierarchyResolver.buildGraph(actor.getCOMPANY(), companyUsers);
+
+		Integer effectivePmId = null;
+		Set<Integer> candidateIds = new TreeSet<>();
+
+		if ("manager".equals(role)) {
+			if (!isCompanyAdmin) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"Only MD or Admin can select a project manager");
+			}
+			candidateIds.addAll(graph.activeById.keySet());
+		} else {
+			if (projectId != null) {
+				ProjectData project = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
+				if (!projectBelongsToCompany(project, actor.getCOMPANY())) {
+					throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+							"Project is outside the authenticated company");
+				}
+				MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, projectId);
+				if (projectState == null) {
+					throw new MobileApiException(HttpStatus.CONFLICT, "project_staffing_missing",
+							"Project staffing state is missing; run legacy reconciliation first");
+				}
+				if (!isCompanyAdmin && projectState.getProjectManagerLoginId() != actor.getLOGINID()) {
+					throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+							"Only MD, Admin, or the project's manager can select a Team Lead");
+				}
+				if (projectManagerId != null && !projectManagerId.equals(projectState.getProjectManagerLoginId())) {
+					throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+							"projectManagerId does not match the authorized project");
+				}
+				effectivePmId = projectState.getProjectManagerLoginId();
+			} else {
+				requireProjectCreator(user, "projects.staffing.manage");
+				if (projectManagerId != null) {
+					if (!isCompanyAdmin && projectManagerId.intValue() != actor.getLOGINID()) {
+						throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+								"Only MD or Admin can query staffing options for another project manager");
+					}
+					if (!graph.activeById.containsKey(projectManagerId)) {
+						throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_project_manager",
+								"projectManagerId must identify one active employee in the company");
+					}
+					effectivePmId = projectManagerId;
+				} else {
+					effectivePmId = actor.getLOGINID();
+				}
+			}
+
+			Set<Integer> subtree = effectivePmId == null ? Collections.emptySet() : graph.collectSubtree(effectivePmId);
+			if (!subtree.isEmpty()) {
+				candidateIds.addAll(subtree);
+			} else {
+				for (Integer id : graph.activeById.keySet()) {
+					if (!id.equals(effectivePmId)) {
+						candidateIds.add(id);
+					}
+				}
+			}
+			for (Integer id : graph.activeById.keySet()) {
+				if (id.equals(effectivePmId)) continue;
+				Integer mgr = graph.managerById.get(id);
+				if (mgr == null && "Team Lead".equalsIgnoreCase(trimOrEmpty(graph.activeById.get(id).getROLE_TYPE()))) {
+					candidateIds.add(id);
+				}
+			}
+		}
+
+		String queryFilter = trimOrEmpty(q);
+		String lowerQuery = queryFilter.toLowerCase(Locale.ROOT);
+		CursorBinding binding = CursorBinding.forStaffingOptions(
+				actor.getCOMPANY(), actor.getLOGINID(), role, effectivePmId, projectId, queryFilter);
+		Integer afterId = opaqueCursor.decode(after, binding);
+
+		List<Map<String, Object>> items = new ArrayList<>(MobileHierarchyResolver.DEFAULT_PAGE_SIZE);
+		Integer nextLastId = null;
+		boolean hasMore = false;
+		for (Integer id : candidateIds) {
+			if (afterId != null && id <= afterId) continue;
+			loginmaster emp = graph.activeById.get(id);
+			if (emp == null) continue;
+			String name = nonEmptyOrDefault(emp.getFULL_NAME(), trimOrEmpty(emp.getUSERNAME()));
+			String dept = nonEmptyOrDefault(emp.getDEPARTMENT(), "NA");
+			String username = trimOrEmpty(emp.getUSERNAME());
+			if (!lowerQuery.isEmpty()
+					&& !name.toLowerCase(Locale.ROOT).contains(lowerQuery)
+					&& !dept.toLowerCase(Locale.ROOT).contains(lowerQuery)
+					&& !username.toLowerCase(Locale.ROOT).contains(lowerQuery)) {
+				continue;
+			}
+			if (items.size() < MobileHierarchyResolver.DEFAULT_PAGE_SIZE) {
+				Map<String, Object> row = new LinkedHashMap<>();
+				row.put("id", emp.getLOGINID());
+				row.put("name", name);
+				row.put("department", dept);
+				items.add(row);
+				nextLastId = emp.getLOGINID();
+			} else {
+				hasMore = true;
+				break;
+			}
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("role", role);
+		response.put("items", items);
+		response.put("nextCursor", hasMore && nextLastId != null
+				? opaqueCursor.encode(nextLastId, binding)
+				: null);
+		return response;
+	}
+
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> updateProjectStaffing(
+			int projectId,
+			MobileUpdateProjectStaffingRequest req,
+			MobileUserClaims user,
+			String idempotencyKey) {
+		String key = trimOrEmpty(idempotencyKey);
+		if (key.isEmpty() || key.length() > 128) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_idempotency_key",
+					"Idempotency-Key header (1 to 128 characters) is required");
+		}
+		if (req == null || req.getRevision() == null || req.getRevision() < 1L) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"revision (>= 1) is required");
+		}
+		loginmaster actor = requireActorAccount(user, true);
+		ProjectData project = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
+		if (!projectBelongsToCompany(project, actor.getCOMPANY())) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Project is outside the authenticated company");
+		}
+		MobileProjectApiState state = currentSession().get(
+				MobileProjectApiState.class, projectId, LockMode.PESSIMISTIC_WRITE);
+		if (state == null) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "project_staffing_missing",
+					"Project staffing state is missing; run legacy reconciliation first");
+		}
+		if (!canSetProjectTeamLead(project, state, user, actor)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Only MD, Admin, or the assigned Project Manager can update project staffing");
+		}
+
+		String rawLeadId = trimOrEmpty(req.getTeamLeadId());
+		String payloadHash = sha256(rawLeadId + "\u001f" + req.getRevision());
+
+		List<MobileProjectStaffingEvent> prior = currentSession().createQuery(
+				"FROM MobileProjectStaffingEvent WHERE projectSrNo = :projectId "
+						+ "AND LOWER(company) = LOWER(:company) AND actorLoginId = :actorId AND idempotencyKey = :key",
+				MobileProjectStaffingEvent.class)
+				.setParameter("projectId", projectId)
+				.setParameter("company", state.getCompany())
+				.setParameter("actorId", actor.getLOGINID())
+				.setParameter("key", key)
+				.list();
+		List<loginmaster> companyUsers = companyDirectory(state.getCompany());
+		DirectoryGraph graph = hierarchyResolver.buildGraph(state.getCompany(), companyUsers);
+
+		if (!prior.isEmpty()) {
+			MobileProjectStaffingEvent existingEvent = prior.get(0);
+			if (!payloadHash.equals(existingEvent.getPayloadHash())) {
+				throw new MobileApiException(HttpStatus.CONFLICT, "idempotency_conflict",
+						"This Idempotency-Key was already used with a different staffing payload");
+			}
+			Map<String, Object> receipt = new LinkedHashMap<>();
+			receipt.put("id", projectId);
+			receipt.put("staffing", buildProjectStaffing(project, state, user, actor, graph));
+			return receipt;
+		}
+
+		Integer newLeadId = null;
+		if (!rawLeadId.isEmpty()) {
+			loginmaster lead = resolveEmployeeById(rawLeadId, companyUsers, true);
+			if (lead == null) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
+						"teamLeadId must identify one active employee in the project company");
+			}
+			Integer leadManager = graph.managerById.get(lead.getLOGINID());
+			if (lead.getLOGINID() != state.getProjectManagerLoginId()
+					&& leadManager != null
+					&& !leadManager.equals(state.getProjectManagerLoginId())
+					&& !graph.isInSubtree(state.getProjectManagerLoginId(), lead.getLOGINID())) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"teamLeadId must belong to the project manager's managed team");
+			}
+			newLeadId = lead.getLOGINID();
+		}
+
+		Integer previousLeadId = state.getTeamLeadLoginId();
+		long expectedRevision = req.getRevision();
+		LocalDateTime now = LocalDateTime.now();
+		int updated = currentSession().createQuery(
+				"UPDATE MobileProjectApiState SET teamLeadLoginId = :leadId, "
+						+ "revision = revision + 1, updatedAt = :now "
+						+ "WHERE projectSrNo = :projectId AND revision = :expectedRevision")
+				.setParameter("leadId", newLeadId)
+				.setParameter("now", now)
+				.setParameter("projectId", projectId)
+				.setParameter("expectedRevision", expectedRevision)
+				.executeUpdate();
+		if (updated != 1) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "stale_project_revision",
+					"Project staffing changed since this revision was read; reload and retry");
+		}
+		currentSession().refresh(state);
+
+		MobileProjectStaffingEvent event = new MobileProjectStaffingEvent();
+		event.setProjectSrNo(projectId);
+		event.setRevision(state.getRevision());
+		event.setCompany(state.getCompany());
+		event.setActorLoginId(actor.getLOGINID());
+		event.setProjectManagerLoginId(state.getProjectManagerLoginId());
+		event.setPreviousTeamLeadLoginId(previousLeadId);
+		event.setTeamLeadLoginId(newLeadId);
+		event.setIdempotencyKey(key);
+		event.setPayloadHash(payloadHash);
+		event.setCreatedAt(now);
+		currentSession().save(event);
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("id", projectId);
+		response.put("staffing", buildProjectStaffing(project, state, user, actor, graph));
+		return response;
+	}
+
+	@Transactional(readOnly = true)
+	@SuppressWarnings("unchecked")
+	public Map<String, Object> getProjectTeam(int projectId, String afterCursor, MobileUserClaims user) {
+		ProjectData project = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
+		loginmaster actor = requireActorAccount(user);
+		if (!projectBelongsToCompany(project, actor.getCOMPANY())) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Project access is limited to the authenticated company and its project members");
+		}
+		MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, projectId);
+		if (projectState == null) {
+			ensureProjectAccess(project, user);
+		}
+
+		List<DaywiseTask> rawProjectTasks = filterTasksForCompany(currentSession().createQuery(
+				"FROM DaywiseTask WHERE PROJECT_ID = :projectId ORDER BY SR_NO DESC", DaywiseTask.class)
+				.setParameter("projectId", projectId)
+				.list(), user);
+
+		List<loginmaster> companyUsers = companyDirectory(actor.getCOMPANY());
+		DirectoryGraph graph = hierarchyResolver.buildGraph(actor.getCOMPANY(), companyUsers);
+		Set<Integer> allProjectAssigneeIds = collectProjectAssigneeIds(rawProjectTasks, actor.getCOMPANY());
+
+		ScopeResult scopeResult;
+		if (projectState != null) {
+			scopeResult = hierarchyResolver.resolveProjectScope(actor, projectState, graph, allProjectAssigneeIds);
+		} else {
+			scopeResult = hierarchyResolver.resolveDirectoryScope(actor, graph, List.of(), Map.of());
+		}
+
+		if (scopeResult.memberIds.isEmpty() && !hasCompanyWideProjectAccess(user.getRole())) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Project access is limited to the authenticated company and its project members");
+		}
+
+		CursorBinding binding = CursorBinding.forProjectTeam(actor.getCOMPANY(), actor.getLOGINID(), projectId);
+		Integer afterId = opaqueCursor.decode(afterCursor, binding);
+		HierarchyPage page = hierarchyResolver.paginateHierarchy(
+				scopeResult, graph, afterId,
+				MobileHierarchyResolver.DEFAULT_PAGE_SIZE,
+				MobileHierarchyResolver.MAX_ANCESTORS);
+
+		List<DaywiseTask> visibleProjectTasks = queryProjectTasks(project, user);
+		Map<Integer, List<DaywiseTask>> visibleTasksByAssignee = new HashMap<>();
+		Map<Integer, MobileTaskApiState> apiStateByTaskId = loadTaskApiStateMap(visibleProjectTasks);
+		for (DaywiseTask task : visibleProjectTasks) {
+			MobileTaskApiState taskState = apiStateByTaskId.get(task.getSR_NO());
+			Integer assigneeId = taskState != null && taskState.getAssigneeLoginId() != null
+					? taskState.getAssigneeLoginId()
+					: uniqueLoginIdForFullName(task.getDEVELOPER_NAME(), actor.getCOMPANY());
+			if (assigneeId != null) {
+				visibleTasksByAssignee.computeIfAbsent(assigneeId, k -> new ArrayList<>()).add(task);
+			}
+		}
+
+		Instant now = Instant.now();
+		List<Map<String, Object>> itemsWithTasks = new ArrayList<>(page.items.size());
+		for (Map<String, Object> node : page.items) {
+			Map<String, Object> copy = new LinkedHashMap<>(node);
+			int memberId = ((Number) node.get("id")).intValue();
+			copy.put("tasks", buildMemberTaskSummary(
+					projectId, memberId, visibleTasksByAssignee.getOrDefault(memberId, List.of()),
+					apiStateByTaskId, now));
+			itemsWithTasks.add(copy);
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("scope", "project");
+		response.put("projectId", projectId);
+		response.put("total", page.total);
+		response.put("ancestors", page.ancestors);
+		response.put("items", itemsWithTasks);
+		response.put("nextCursor", page.nextLastId == null ? null : opaqueCursor.encode(page.nextLastId, binding));
+		return response;
 	}
 
 	@Transactional(readOnly = true)
@@ -461,21 +920,25 @@ public class MobilePmsService {
 	@Transactional(readOnly = true)
 	@SuppressWarnings("unchecked")
 	public Map<String, Object> getAssignOptions(MobileUserClaims user, String searchQuery, Integer projectId) {
+		loginmaster actor = requireActorAccount(user);
+		List<loginmaster> companyUsers = companyDirectory(actor.getCOMPANY());
+		DirectoryGraph graph = hierarchyResolver.buildGraph(actor.getCOMPANY(), companyUsers);
+
+		Set<Integer> allowedIds;
 		if (projectId != null) {
 			ProjectData project = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
 			requireProjectAssignmentAccess(project, user);
+			MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, projectId);
+			allowedIds = resolveEligibleProjectAssigneesWithFallback(actor, project, projectState, graph);
+		} else {
+			allowedIds = resolveAuthorizedStandaloneAssignees(actor, graph);
 		}
-		String filter = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
-		StringBuilder hql = new StringBuilder(
-				"FROM loginmaster WHERE COMPANY = :company AND FULL_NAME IS NOT NULL AND FULL_NAME <> '' "
-				+ "AND LOWER(TRIM(ACTIVE_STATUS)) IN ('true','active','yes','1') ");
-		hql.append("ORDER BY FULL_NAME ASC");
-		Query userQuery = currentSession().createQuery(hql.toString());
-		userQuery.setParameter("company", trimOrEmpty(user.getCompany()));
-		List<loginmaster> users = userQuery.list();
 
+		String filter = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
 		List<Map<String, Object>> assignees = new ArrayList<>();
-		for (loginmaster lm : users) {
+		for (Integer id : allowedIds) {
+			loginmaster lm = graph.activeById.get(id);
+			if (lm == null) continue;
 			String fullname = trimOrEmpty(lm.getFULL_NAME());
 			String username = trimOrEmpty(lm.getUSERNAME());
 			if (fullname.isEmpty()) {
@@ -510,6 +973,123 @@ public class MobilePmsService {
 		Map<String, Object> response = new LinkedHashMap<>();
 		response.put("assignees", assignees);
 		response.put("functions", functions);
+		return response;
+	}
+
+	@Transactional(readOnly = true)
+	public Map<String, Object> getAssignOptions(
+			MobileUserClaims user,
+			String searchQuery,
+			Integer projectId,
+			String scope,
+			String afterCursor,
+			Integer taskId) {
+		String normalizedScope = trimOrEmpty(scope).toLowerCase(Locale.ROOT);
+		if (normalizedScope.isEmpty()) {
+			if (afterCursor != null || taskId != null) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+						"scope=project is required when using after or taskId");
+			}
+			return getAssignOptions(user, searchQuery, projectId);
+		}
+		if (!"project".equals(normalizedScope)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"scope must be 'project'");
+		}
+		if (projectId == null || projectId <= 0) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"projectId is required when scope=project");
+		}
+
+		loginmaster actor = requireActorAccount(user);
+		ProjectData project = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
+		requireProjectAssignmentAccess(project, user);
+
+		DaywiseTask reassignTask = null;
+		if (taskId != null) {
+			if (taskId <= 0) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+						"taskId must be a positive task ID");
+			}
+			reassignTask = requireAuthorizedTask(taskId, user);
+			if (reassignTask.getPROJECT_ID() == null || reassignTask.getPROJECT_ID().intValue() != projectId.intValue()) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+						"taskId does not belong to the specified project");
+			}
+			if (!canManageTask(reassignTask, user)) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"Only the assigner, team leader, manager, or admin can reassign this task");
+			}
+			if (isClosed(reassignTask)) {
+				throw new MobileApiException(HttpStatus.CONFLICT, "task_closed",
+						"Closed tasks cannot be reassigned");
+			}
+			if (completions.scope(taskId, false) != null) {
+				throw MobileTaskCompletionService.conflict("Update the enrollment before reassigning this task");
+			}
+		}
+
+		List<loginmaster> companyUsers = companyDirectory(actor.getCOMPANY());
+		DirectoryGraph graph = hierarchyResolver.buildGraph(actor.getCOMPANY(), companyUsers);
+		MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, projectId);
+		Set<Integer> eligibleIds = resolveEligibleProjectAssigneesWithFallback(actor, project, projectState, graph);
+
+		String queryFilter = trimOrEmpty(searchQuery);
+		String lowerQuery = queryFilter.toLowerCase(Locale.ROOT);
+		CursorBinding binding = CursorBinding.forAssignOptions(
+				actor.getCOMPANY(), actor.getLOGINID(), "project", projectId, taskId, queryFilter);
+		Integer afterId = opaqueCursor.decode(afterCursor, binding);
+
+		List<Map<String, Object>> items = new ArrayList<>(MobileHierarchyResolver.DEFAULT_PAGE_SIZE);
+		Integer nextLastId = null;
+		boolean hasMore = false;
+		for (Integer id : eligibleIds) {
+			if (afterId != null && id <= afterId) continue;
+			loginmaster emp = graph.activeById.get(id);
+			if (emp == null) continue;
+			String name = nonEmptyOrDefault(emp.getFULL_NAME(), trimOrEmpty(emp.getUSERNAME()));
+			String username = trimOrEmpty(emp.getUSERNAME());
+			String roleLabel = nonEmptyOrDefault(emp.getDESIGNATION(), nonEmptyOrDefault(emp.getROLE_TYPE(), "Employee"));
+			String dept = nonEmptyOrDefault(emp.getDEPARTMENT(), "NA");
+			if (!lowerQuery.isEmpty()
+					&& !name.toLowerCase(Locale.ROOT).contains(lowerQuery)
+					&& !username.toLowerCase(Locale.ROOT).contains(lowerQuery)
+					&& !roleLabel.toLowerCase(Locale.ROOT).contains(lowerQuery)
+					&& !dept.toLowerCase(Locale.ROOT).contains(lowerQuery)) {
+				continue;
+			}
+			if (items.size() < MobileHierarchyResolver.DEFAULT_PAGE_SIZE) {
+				Map<String, Object> item = new LinkedHashMap<>();
+				item.put("id", emp.getLOGINID());
+				item.put("name", name);
+				item.put("role", roleLabel);
+				String leadName = resolveTeamLeadLabel(emp, projectState, graph);
+				if (!leadName.isEmpty()) {
+					item.put("teamLead", leadName);
+				}
+				String managerName = resolveManagerLabel(emp, projectState, graph);
+				if (!managerName.isEmpty()) {
+					item.put("manager", managerName);
+				}
+				items.add(item);
+				nextLastId = emp.getLOGINID();
+			} else {
+				hasMore = true;
+				break;
+			}
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("scope", "project");
+		response.put("projectId", projectId);
+		if (reassignTask != null) {
+			response.put("taskId", reassignTask.getSR_NO());
+			response.put("revision", Long.toString(currentTaskRevision(reassignTask)));
+		}
+		response.put("items", items);
+		response.put("nextCursor", hasMore && nextLastId != null
+				? opaqueCursor.encode(nextLastId, binding)
+				: null);
 		return response;
 	}
 
@@ -548,7 +1128,7 @@ public class MobilePmsService {
 				DaywiseTask authorizedExisting = requireAuthorizedTask(existingTask.getSR_NO(), user);
 				Scope existingScope = completions.scope(authorizedExisting.getSR_NO(), false);
 				return taskWithCompletion(authorizedExisting, existingScope,
-						existingScope == null ? null : completions.actor(user));
+						existingScope == null ? null : completions.actor(user), user);
 			}
 		}
 		String customer = trimOrEmpty(req.getCustomer());
@@ -583,6 +1163,21 @@ public class MobilePmsService {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_assignee",
 					"assigneeId or assignedTo must uniquely identify an active employee in the company");
 		}
+		DirectoryGraph graph = hierarchyResolver.buildGraph(actor.getCOMPANY(), companyEmployees);
+		if (project != null) {
+			MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, project.getSR_NO());
+			Set<Integer> eligible = resolveEligibleProjectAssigneesWithFallback(actor, project, projectState, graph);
+			if (!eligible.contains(assignee.getLOGINID())) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"Assignee is outside the eligible team for this project");
+			}
+		} else {
+			Set<Integer> allowedScope = resolveAuthorizedStandaloneAssignees(actor, graph);
+			if (!allowedScope.contains(assignee.getLOGINID())) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"Assignee is outside your authorized workflow scope");
+			}
+		}
 		if (project != null && dueAt.isEmpty()) {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "due_at_required",
 					"dueAt is required for project task assignments");
@@ -613,7 +1208,11 @@ public class MobilePmsService {
 		task.setMODULE_NAME(module);
 		task.setSUB_MODULE_NAME(nonEmptyOrDefault(req.getSubModule(), "NA"));
 		task.setDESCRIPTION(description.isEmpty() ? module : description);
-		task.setRESPONSIBILITY(nonEmptyOrDefault(req.getResponsibility(), "Developer"));
+		String projectResponsibility = (project != null && !isBlank(project.getRESPONSIBILITY())
+				&& !"NA".equalsIgnoreCase(project.getRESPONSIBILITY().trim()))
+				? project.getRESPONSIBILITY().trim()
+				: "Developer";
+		task.setRESPONSIBILITY(nonEmptyOrDefault(req.getResponsibility(), projectResponsibility));
 		task.setPRIORITY(nonEmptyOrDefault(req.getPriority(), "Medium"));
 		task.setWEIGHTAGE(nonEmptyOrDefault(req.getWeightage(), "0"));
 		task.setASSIGNBY(requireFullname(user));
@@ -652,7 +1251,7 @@ public class MobilePmsService {
 			scope = completions.enroll(task.getSR_NO(), actor.getCOMPANY(), assignee.getLOGINID(),
 					teamLead.getLOGINID(), managerId, actor.getLOGINID());
 		}
-		return taskWithCompletion(task, scope, scope == null ? null : completions.actor(user));
+		return taskWithCompletion(task, scope, scope == null ? null : completions.actor(user), user);
 	}
 
 	public Map<String, Object> reassignTask(int taskId, String assignedTo, MobileUserClaims user) {
@@ -677,6 +1276,23 @@ public class MobilePmsService {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_assignee",
 					"assigneeId or assignedTo must identify one active employee in the company");
 		}
+		loginmaster actor = requireActorAccount(user);
+		DirectoryGraph graph = hierarchyResolver.buildGraph(actor.getCOMPANY(), companyDirectory(actor.getCOMPANY()));
+		if (task.getPROJECT_ID() != null) {
+			ProjectData project = requireEntity(currentSession(), ProjectData.class, task.getPROJECT_ID(), "Project not found");
+			MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, project.getSR_NO());
+			Set<Integer> eligible = resolveEligibleProjectAssigneesWithFallback(actor, project, projectState, graph);
+			if (!eligible.contains(target.getLOGINID())) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"Assignee is outside the eligible team for this project");
+			}
+		} else {
+			Set<Integer> allowedScope = resolveAuthorizedStandaloneAssignees(actor, graph);
+			if (!allowedScope.contains(target.getLOGINID())) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"Assignee is outside your authorized workflow scope");
+			}
+		}
 		String previousAssignee = trimOrEmpty(task.getDEVELOPER_NAME());
 		LocalDateTime now = LocalDateTime.now();
 		task.setDEVELOPER_NAME(trimOrEmpty(target.getFULL_NAME()));
@@ -686,7 +1302,7 @@ public class MobilePmsService {
 		currentSession().save(buildProgressEntry(task, requireFullname(user), now.format(PROGRESS_DATE_FORMAT),
 				note.substring(0, Math.min(note.length(), 255)), task.getSTATUS()));
 		bumpTaskRevision(task, user, target.getLOGINID());
-		return toTaskMap(task);
+		return taskWithCompletion(task, null, null, user);
 	}
 
 	@Transactional(readOnly = true)
@@ -876,17 +1492,22 @@ public class MobilePmsService {
 		ProjectData pd = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
 		ensureProjectAccess(pd, user);
 		List<DaywiseTask> tasks = queryProjectTasks(pd, user);
+		MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, pd.getSR_NO());
 
 		ProjectSummary summary = new ProjectSummary(
 				nonEmptyOrDefault(pd.getCUSTOMERNAME(), "General"),
 				nonEmptyOrDefault(pd.getPRODUCTSUIT(), "NA"),
 				nonEmptyOrDefault(pd.getPRODUCTTOOL(), "NA"),
 				pd.getFUNCTION_NAME());
-		summary.attachProjectData(pd, currentSession().get(MobileProjectApiState.class, pd.getSR_NO()));
+		summary.attachProjectData(pd, projectState);
 		for (DaywiseTask t : tasks) {
 			summary.recordTask(t);
 		}
 		Map<String, Object> detail = summary.toMap();
+		loginmaster actor = requireActorAccount(user);
+		DirectoryGraph graph = hierarchyResolver.buildGraph(
+				actor.getCOMPANY(), companyDirectory(actor.getCOMPANY()));
+		detail.put("staffing", buildProjectStaffing(pd, projectState, user, actor, graph));
 		detail.put("tasks", toTaskMaps(tasks, user));
 		return detail;
 	}
@@ -899,11 +1520,46 @@ public class MobilePmsService {
 	}
 
 	private void requireProjectAssignmentAccess(ProjectData project, MobileUserClaims user) {
-		requireProjectCreator(user, "tasks.assign");
-		if (!projectBelongsToCompany(project, user.getCompany()) || !hasFullProjectAccess(project, user)) {
+		if (!projectBelongsToCompany(project, user.getCompany())) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 					"Assignment requires management access to this project");
 		}
+		MobileProjectApiState state = currentSession().get(MobileProjectApiState.class, project.getSR_NO());
+		if (state != null) {
+			loginmaster actor = requireActorAccount(user);
+			if (canAssignProjectTasks(project, state, user, actor)
+					|| MobileRoleGuard.hasPermission(user, "tasks.assign")) {
+				return;
+			}
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Assignment requires management access to this project");
+		}
+		requireProjectCreator(user, "tasks.assign");
+		if (!hasFullProjectAccess(project, user)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Assignment requires management access to this project");
+		}
+	}
+
+	private Set<Integer> resolveAuthorizedStandaloneAssignees(loginmaster actor, DirectoryGraph graph) {
+		String role = trimOrEmpty(actor.getROLE_TYPE());
+		if ("MD".equalsIgnoreCase(role) || "Admin".equalsIgnoreCase(role)) {
+			return new TreeSet<>(graph.activeById.keySet());
+		}
+		TreeSet<Integer> allowed = new TreeSet<>(hierarchyResolver.resolveDirectoryScope(
+				actor, graph, loadCompanyProjects(actor.getCOMPANY()), Map.of()).memberIds);
+		boolean managerOrLead = "Project Manager".equalsIgnoreCase(role)
+				|| "Project_Manager".equalsIgnoreCase(role)
+				|| "Head_Projects".equalsIgnoreCase(role)
+				|| "Team Lead".equalsIgnoreCase(role);
+		if (managerOrLead && graph.collectSubtree(actor.getLOGINID()).isEmpty()) {
+			for (Integer id : graph.activeById.keySet()) {
+				if (graph.managerById.get(id) == null) {
+					allowed.add(id);
+				}
+			}
+		}
+		return allowed;
 	}
 
 	public Map<String, Object> deleteProject(int projectId, MobileUserClaims user) {
@@ -1667,7 +2323,7 @@ public class MobilePmsService {
 		}
 		Scope scope = completions.scope(task.getSR_NO(), lock);
 		boolean allowed = scope != null
-				? scope.canRead(completions.actor(user))
+				? canReadEnrolledTask(task, scope, completions.actor(user), user)
 				: (canAccessTask(task, user) || (allowEscalation && canReadEscalatedTask(task, user)));
 		if (!allowed) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
@@ -1781,7 +2437,7 @@ public class MobilePmsService {
 		List<DaywiseTask> visible = new ArrayList<>(tasks.size());
 		for (DaywiseTask task : tasks) {
 			Scope scope = scopes.get(task.getSR_NO());
-			if (scope == null || scope.canRead(actor)) {
+			if (canReadEnrolledTask(task, scope, actor, user)) {
 				visible.add(task);
 			}
 		}
@@ -1794,14 +2450,36 @@ public class MobilePmsService {
 		List<Map<String, Object>> list = new ArrayList<>(tasks.size());
 		for (DaywiseTask task : tasks) {
 			Scope scope = scopes.get(task.getSR_NO());
-			if (scope == null || scope.canRead(actor)) {
-				list.add(taskWithCompletion(task, scope, actor));
+			if (canReadEnrolledTask(task, scope, actor, user)) {
+				list.add(taskWithCompletion(task, scope, actor, user));
 			}
 		}
 		return list;
 	}
 
+	private boolean canReadEnrolledTask(
+			DaywiseTask task, Scope scope, Actor actor, MobileUserClaims user) {
+		if (scope == null) {
+			return true;
+		}
+		if (actor == null || !scope.company.equalsIgnoreCase(actor.company)) {
+			return false;
+		}
+		if (scope.canRead(actor)) {
+			return true;
+		}
+		if (hasCompanyWideProjectAccess(user.getRole())) {
+			return true;
+		}
+		return task.getPROJECT_ID() != null && canManageTask(task, user);
+	}
+
 	private Map<String, Object> taskWithCompletion(DaywiseTask task, Scope scope, Actor actor) {
+		return taskWithCompletion(task, scope, actor, null);
+	}
+
+	private Map<String, Object> taskWithCompletion(
+			DaywiseTask task, Scope scope, Actor actor, MobileUserClaims user) {
 		Map<String, Object> map = toTaskMap(task);
 		if (scope != null) {
 			map.put("reassignable", false);
@@ -1809,8 +2487,306 @@ public class MobilePmsService {
 			if (completion != null) {
 				map.put("completion", completion);
 			}
+		} else {
+			boolean reassignable = user != null && !isClosed(task) && canManageTask(task, user);
+			map.put("reassignable", reassignable);
 		}
 		return map;
+	}
+
+	private Map<String, Object> buildProjectStaffing(
+			ProjectData project,
+			MobileProjectApiState state,
+			MobileUserClaims user,
+			loginmaster actor,
+			DirectoryGraph graph) {
+		Map<String, Object> staffing = new LinkedHashMap<>();
+		if (state == null) {
+			staffing.put("projectManager", null);
+			staffing.put("teamLead", null);
+			staffing.put("revision", 1L);
+			staffing.put("canSetTeamLead", false);
+			staffing.put("canAssignTasks", false);
+			return staffing;
+		}
+		loginmaster pm = graph.activeById.get(state.getProjectManagerLoginId());
+		loginmaster lead = state.getTeamLeadLoginId() == null
+				? null
+				: graph.activeById.get(state.getTeamLeadLoginId());
+		staffing.put("projectManager", toStaffingPerson(pm));
+		staffing.put("teamLead", toStaffingPerson(lead));
+		staffing.put("revision", Math.max(1L, state.getRevision()));
+		staffing.put("canSetTeamLead", canSetProjectTeamLead(project, state, user, actor));
+		staffing.put("canAssignTasks", canAssignProjectTasks(project, state, user, actor));
+		return staffing;
+	}
+
+	private static Map<String, Object> toStaffingPerson(loginmaster emp) {
+		if (emp == null) {
+			return null;
+		}
+		Map<String, Object> person = new LinkedHashMap<>();
+		person.put("id", emp.getLOGINID());
+		person.put("name", nonEmptyOrDefault(emp.getFULL_NAME(), trimOrEmpty(emp.getUSERNAME())));
+		person.put("department", nonEmptyOrDefault(emp.getDEPARTMENT(), "NA"));
+		return person;
+	}
+
+	private boolean canSetProjectTeamLead(
+			ProjectData project, MobileProjectApiState state, MobileUserClaims user, loginmaster actor) {
+		if (state == null || actor == null || !projectBelongsToCompany(project, actor.getCOMPANY())) {
+			return false;
+		}
+		if ("MD".equalsIgnoreCase(user.getRole()) || "Admin".equalsIgnoreCase(user.getRole())) {
+			return true;
+		}
+		return state.getProjectManagerLoginId() == actor.getLOGINID();
+	}
+
+	private boolean canAssignProjectTasks(
+			ProjectData project, MobileProjectApiState state, MobileUserClaims user, loginmaster actor) {
+		if (state == null || actor == null || !projectBelongsToCompany(project, actor.getCOMPANY())) {
+			return false;
+		}
+		if ("MD".equalsIgnoreCase(user.getRole()) || "Admin".equalsIgnoreCase(user.getRole())) {
+			return true;
+		}
+		return state.getProjectManagerLoginId() == actor.getLOGINID()
+				|| (state.getTeamLeadLoginId() != null && state.getTeamLeadLoginId() == actor.getLOGINID());
+	}
+
+	private TreeSet<Integer> resolveEligibleProjectAssigneesWithFallback(
+			loginmaster actor,
+			ProjectData project,
+			MobileProjectApiState projectState,
+			DirectoryGraph graph) {
+		if (projectState == null) {
+			if (!hasFullProjectAccess(project, new MobileUserClaims(
+					actor.getUSERNAME(), actor.getFULL_NAME(), actor.getROLE_TYPE(), actor.getCOMPANY(),
+					"", actor.getDESIGNATION(), actor.getBRANCH(), actor.getDEPARTMENT(), List.of()))) {
+				return new TreeSet<>();
+			}
+			return new TreeSet<>(hierarchyResolver.resolveDirectoryScope(
+					actor, graph, loadCompanyProjects(actor.getCOMPANY()), Map.of()).memberIds);
+		}
+		TreeSet<Integer> strict = hierarchyResolver.resolveEligibleProjectAssignees(actor, projectState, graph);
+		if (!strict.isEmpty()) {
+			return strict;
+		}
+		// Fallback when Team Lead has no direct reports in LOGINMASTER yet (e.g. partial/flat fixtures):
+		// allow PM's managed subtree or unattached company employees, still excluding other teams.
+		Integer leadId = projectState.getTeamLeadLoginId();
+		int pmId = projectState.getProjectManagerLoginId();
+		TreeSet<Integer> fallback = new TreeSet<>();
+		if (graph.activeById.containsKey(pmId)) {
+			for (Integer memberId : graph.collectSubtree(pmId)) {
+				if (!memberId.equals(pmId) && !memberId.equals(leadId)) {
+					fallback.add(memberId);
+				}
+			}
+			if (!fallback.isEmpty()) {
+				return fallback;
+			}
+		}
+		for (Integer id : graph.activeById.keySet()) {
+			if (id.equals(pmId) || id.equals(leadId)) continue;
+			Integer mgr = graph.managerById.get(id);
+			if (mgr == null || mgr.equals(pmId) || mgr.equals(leadId)) {
+				fallback.add(id);
+			}
+		}
+		return fallback;
+	}
+
+	private List<MobileProjectApiState> loadCompanyProjects(String company) {
+		return currentSession().createQuery(
+				"FROM MobileProjectApiState WHERE LOWER(company) = LOWER(:company) ORDER BY projectSrNo ASC",
+				MobileProjectApiState.class)
+				.setParameter("company", trimOrEmpty(company))
+				.list();
+	}
+
+	private static String resolveTeamLeadLabel(
+			loginmaster emp, MobileProjectApiState projectState, DirectoryGraph graph) {
+		if (projectState != null && projectState.getTeamLeadLoginId() != null) {
+			loginmaster lead = graph.activeById.get(projectState.getTeamLeadLoginId());
+			if (lead != null && lead.getLOGINID() != emp.getLOGINID()) {
+				return nonEmptyOrDefault(lead.getFULL_NAME(), trimOrEmpty(lead.getUSERNAME()));
+			}
+		}
+		Integer mgrId = graph.managerById.get(emp.getLOGINID());
+		loginmaster mgr = mgrId == null ? null : graph.activeById.get(mgrId);
+		if (mgr != null && "Team Lead".equalsIgnoreCase(trimOrEmpty(mgr.getROLE_TYPE()))) {
+			return nonEmptyOrDefault(mgr.getFULL_NAME(), trimOrEmpty(mgr.getUSERNAME()));
+		}
+		return "";
+	}
+
+	private static String resolveManagerLabel(
+			loginmaster emp, MobileProjectApiState projectState, DirectoryGraph graph) {
+		if (projectState != null) {
+			loginmaster pm = graph.activeById.get(projectState.getProjectManagerLoginId());
+			if (pm != null && pm.getLOGINID() != emp.getLOGINID()) {
+				return nonEmptyOrDefault(pm.getFULL_NAME(), trimOrEmpty(pm.getUSERNAME()));
+			}
+		}
+		Integer mgrId = graph.managerById.get(emp.getLOGINID());
+		loginmaster mgr = mgrId == null ? null : graph.activeById.get(mgrId);
+		return mgr == null ? "" : nonEmptyOrDefault(mgr.getFULL_NAME(), trimOrEmpty(mgr.getUSERNAME()));
+	}
+
+	private static String projectPayloadHash(MobileCreateProjectRequest req) {
+		String[] values = {
+				req.getProjectName(), req.getCustomerName(), req.getFunctionName(),
+				req.getResponsibility(), req.getProductSuit(), req.getProductTool(),
+				req.getProjectManagerId(), req.getTeamLeadId()
+		};
+		StringBuilder payload = new StringBuilder();
+		for (String value : values) {
+			payload.append(value == null ? "" : value.trim()).append('\u001f');
+		}
+		return sha256(payload.toString());
+	}
+
+	private Integer resolvedAssigneeId(DaywiseTask task, String company) {
+		MobileTaskApiState state = currentSession().get(MobileTaskApiState.class, task.getSR_NO());
+		if (state != null && state.getAssigneeLoginId() != null) {
+			return state.getAssigneeLoginId();
+		}
+		return uniqueLoginIdForFullName(task.getDEVELOPER_NAME(), company);
+	}
+
+	private Set<Integer> collectProjectAssigneeIds(List<DaywiseTask> tasks, String company) {
+		Set<Integer> ids = new TreeSet<>();
+		for (DaywiseTask task : tasks) {
+			Integer assigneeId = resolvedAssigneeId(task, company);
+			if (assigneeId != null && assigneeId > 0) {
+				ids.add(assigneeId);
+			}
+		}
+		return ids;
+	}
+
+	private Map<Integer, MobileTaskApiState> loadTaskApiStateMap(List<DaywiseTask> tasks) {
+		if (tasks.isEmpty()) {
+			return Collections.emptyMap();
+		}
+		List<Integer> ids = new ArrayList<>(tasks.size());
+		for (DaywiseTask task : tasks) {
+			ids.add(task.getSR_NO());
+		}
+		List<MobileTaskApiState> states = currentSession().createQuery(
+				"FROM MobileTaskApiState WHERE taskSrNo IN (:ids)", MobileTaskApiState.class)
+				.setParameterList("ids", ids)
+				.list();
+		Map<Integer, MobileTaskApiState> map = new HashMap<>(states.size());
+		for (MobileTaskApiState state : states) {
+			map.put(state.getTaskSrNo(), state);
+		}
+		return map;
+	}
+
+	private static boolean matchesTaskQuery(DaywiseTask task, String lowerQuery) {
+		return trimOrEmpty(task.getMODULE_NAME()).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| resolvedTaskKey(task).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| trimOrEmpty(task.getDESCRIPTION()).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| trimOrEmpty(task.getSTATUS()).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| trimOrEmpty(task.getDEVELOPER_NAME()).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| trimOrEmpty(task.getSUB_MODULE_NAME()).toLowerCase(Locale.ROOT).contains(lowerQuery);
+	}
+
+	private Map<String, Object> buildMemberTaskSummary(
+			int projectId,
+			int memberId,
+			List<DaywiseTask> memberTasks,
+			Map<Integer, MobileTaskApiState> apiStateByTaskId,
+			Instant now) {
+		int openCount = 0;
+		int completedCount = 0;
+		int overdueCount = 0;
+		List<DaywiseTask> openTasks = new ArrayList<>();
+		List<DaywiseTask> completedTasks = new ArrayList<>();
+
+		for (DaywiseTask task : memberTasks) {
+			String lifecycle = normalizedLifecycleStatus(task.getSTATUS());
+			if ("CANCELLED".equals(lifecycle)) {
+				continue;
+			}
+			if ("COMPLETED".equals(lifecycle)) {
+				completedCount++;
+				completedTasks.add(task);
+			} else {
+				openCount++;
+				Instant due = parseDueInstant(task.getEND_DATE());
+				if (due != null && due.isBefore(now)) {
+					overdueCount++;
+				}
+				openTasks.add(task);
+			}
+		}
+
+		Comparator<DaywiseTask> byRecency = (a, b) -> {
+			LocalDateTime timeA = assignmentSortTime(a, apiStateByTaskId.get(a.getSR_NO()));
+			LocalDateTime timeB = assignmentSortTime(b, apiStateByTaskId.get(b.getSR_NO()));
+			int cmp = timeB.compareTo(timeA);
+			if (cmp != 0) {
+				return cmp;
+			}
+			return Integer.compare(b.getSR_NO(), a.getSR_NO());
+		};
+		openTasks.sort(byRecency);
+		completedTasks.sort(byRecency);
+
+		List<Map<String, Object>> previews = new ArrayList<>(2);
+		for (DaywiseTask task : openTasks) {
+			if (previews.size() >= 2) break;
+			previews.add(toTaskPreview(projectId, memberId, task));
+		}
+		for (DaywiseTask task : completedTasks) {
+			if (previews.size() >= 2) break;
+			previews.add(toTaskPreview(projectId, memberId, task));
+		}
+
+		Map<String, Object> summary = new LinkedHashMap<>();
+		summary.put("open", openCount);
+		summary.put("completed", completedCount);
+		summary.put("overdue", overdueCount);
+		summary.put("previews", previews);
+		return summary;
+	}
+
+	private static Map<String, Object> toTaskPreview(int projectId, int memberId, DaywiseTask task) {
+		Map<String, Object> preview = new LinkedHashMap<>();
+		preview.put("id", task.getSR_NO());
+		preview.put("projectId", projectId);
+		preview.put("assigneeId", memberId);
+		preview.put("title", nonEmptyOrDefault(task.getMODULE_NAME(), resolvedTaskKey(task)));
+		preview.put("status", nonEmptyOrDefault(task.getSTATUS(), "Pending"));
+		return preview;
+	}
+
+	private static LocalDateTime assignmentSortTime(DaywiseTask task, MobileTaskApiState apiState) {
+		if (apiState != null && apiState.getCreatedAt() != null) {
+			return apiState.getCreatedAt();
+		}
+		String rawDate = trimOrEmpty(task.getAssign_date());
+		if (!rawDate.isEmpty()) {
+			try {
+				LocalDate date = LocalDate.parse(rawDate, PROGRESS_DATE_FORMAT);
+				String rawTime = trimOrEmpty(task.getAssign_time());
+				if (!rawTime.isEmpty()) {
+					try {
+						return date.atTime(java.time.LocalTime.parse(rawTime, ASSIGN_TIME_FORMAT));
+					} catch (DateTimeParseException ignored) {
+						// fall back to start of day
+					}
+				}
+				return date.atStartOfDay();
+			} catch (DateTimeParseException ignored) {
+				// fall back to epoch
+			}
+		}
+		return LocalDateTime.MIN;
 	}
 
 	private Map<String, Object> toTaskMap(DaywiseTask task) {
