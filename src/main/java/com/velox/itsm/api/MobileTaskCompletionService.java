@@ -42,6 +42,70 @@ public class MobileTaskCompletionService {
 		this.enabled = enabled;
 	}
 
+	boolean isEnabled() {
+		return enabled;
+	}
+
+	Scope enroll(int taskId, String company, int assigneeId, int leadId, Integer managerId, Integer assignerId) {
+		return enroll(taskId, company, assigneeId, leadId, managerId, assignerId, null);
+	}
+
+	Scope enroll(int taskId, String company, int assigneeId, int leadId, Integer managerId, Integer assignerId,
+			String adminEscalatedAt) {
+		if (!enabled) {
+			return null;
+		}
+		String trimmedCompany = company == null ? "" : company.trim();
+		if (taskId <= 0 || trimmedCompany.isEmpty() || trimmedCompany.length() > 500) {
+			throw invalid("Valid task ID and company are required for completion enrollment");
+		}
+		if (assigneeId <= 0 || leadId <= 0) {
+			throw invalid("Valid assignee and Team Lead IDs are required for completion enrollment");
+		}
+		if (leadId == assigneeId) {
+			throw invalid("Team Lead must be different from the assigned developer");
+		}
+		if (managerId != null && (managerId <= 0 || managerId == assigneeId || managerId == leadId)) {
+			throw invalid("Reporting Manager must be a valid employee distinct from the assignee and Team Lead");
+		}
+		if (assignerId != null && assignerId <= 0) {
+			throw invalid("Assigner ID must be positive when provided");
+		}
+		String escalated = adminEscalatedAt == null || adminEscalatedAt.isBlank() ? null : adminEscalatedAt.trim();
+		if (escalated != null && escalated.length() > 35) {
+			throw invalid("Escalation timestamp must be at most 35 characters");
+		}
+		if (!accountInCompany(assigneeId, trimmedCompany)
+				|| !accountInCompany(leadId, trimmedCompany)
+				|| (managerId != null && !accountInCompany(managerId, trimmedCompany))
+				|| (assignerId != null && !accountInCompany(assignerId, trimmedCompany))) {
+			throw invalid("All task completion participants must belong to the authenticated company");
+		}
+		if (scope(taskId, true) != null) {
+			throw conflict("Task is already enrolled in completion approval");
+		}
+		jdbc.update("INSERT INTO mobile_task_completion"
+				+ " (task_id, company_name, assignee_id, lead_id, manager_id, assigner_id,"
+				+ " admin_escalated_at, stage, revision, attempt, manager_required)"
+				+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, FALSE)",
+				taskId, trimmedCompany, assigneeId, leadId, managerId, assignerId, escalated, Stage.OPEN.name());
+		return scope(taskId, false);
+	}
+
+	boolean markAdminEscalated(int taskId, String escalatedAt) {
+		if (!enabled || taskId <= 0) {
+			return false;
+		}
+		String timestamp = escalatedAt == null || escalatedAt.isBlank()
+				? Instant.now().toString()
+				: escalatedAt.trim();
+		if (timestamp.length() > 35) {
+			throw invalid("Escalation timestamp must be at most 35 characters");
+		}
+		return jdbc.update("UPDATE mobile_task_completion SET admin_escalated_at = ?"
+				+ " WHERE task_id = ? AND admin_escalated_at IS NULL", timestamp, taskId) > 0;
+	}
+
 	Scope scope(int taskId, boolean lock) {
 		if (!enabled) {
 			return null;
@@ -63,6 +127,16 @@ public class MobileTaskCompletionService {
 			}
 		}
 		return result;
+	}
+
+	List<Integer> taskIdsForParticipant(Actor actor, boolean assignedBy) {
+		if (!enabled || actor == null) {
+			return List.of();
+		}
+		String column = assignedBy ? "assigner_id" : "assignee_id";
+		return jdbc.queryForList(
+				"SELECT task_id FROM mobile_task_completion WHERE LOWER(company_name) = LOWER(?) AND " + column + " = ?",
+				Integer.class, actor.company, actor.id);
 	}
 
 	Actor actor(MobileUserClaims claims) {

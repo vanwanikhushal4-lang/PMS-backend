@@ -17,7 +17,9 @@ public class MobileCreateTaskRequest {
 	private String priority;
 	private String weightage;
 	private String assignedTo;
+	private String teamLeadId;
 	private String teamLeader;
+	private String managerId;
 	private String manager;
 	private String tester;
 	private String startDate;
@@ -54,8 +56,12 @@ public class MobileCreateTaskRequest {
 	public void setWeightage(String weightage) { this.weightage = weightage; }
 	public String getAssignedTo() { return assignedTo; }
 	public void setAssignedTo(String assignedTo) { this.assignedTo = assignedTo; }
+	public String getTeamLeadId() { return teamLeadId; }
+	public void setTeamLeadId(String teamLeadId) { this.teamLeadId = teamLeadId; }
 	public String getTeamLeader() { return teamLeader; }
 	public void setTeamLeader(String teamLeader) { this.teamLeader = teamLeader; }
+	public String getManagerId() { return managerId; }
+	public void setManagerId(String managerId) { this.managerId = managerId; }
 	public String getManager() { return manager; }
 	public void setManager(String manager) { this.manager = manager; }
 	public String getTester() { return tester; }

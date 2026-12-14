@@ -80,19 +80,37 @@ public class MobilePmsService {
 		loginmaster actor = requireActorAccount(user);
 		String stateField = assignedBy ? "actorLoginId" : "assigneeLoginId";
 		String legacyField = assignedBy ? "ASSIGNBY" : "DEVELOPER_NAME";
-		List<DaywiseTask> rows = currentSession().createQuery(
+		List<Integer> enrolledTaskIds = completions.taskIdsForParticipant(completions.actor(user), assignedBy);
+		org.hibernate.query.Query<DaywiseTask> query = currentSession().createQuery(
 				"FROM DaywiseTask t WHERE " + status + " AND ("
 						+ "EXISTS (SELECT 1 FROM MobileTaskApiState s WHERE s.taskSrNo = t.SR_NO"
 						+ " AND s.company = :company AND s." + stateField + " = :actorId)"
+						+ (enrolledTaskIds.isEmpty() ? "" : " OR t.SR_NO IN (:enrolledTaskIds)")
 						+ " OR (t." + legacyField + " = :name AND NOT EXISTS (SELECT 1 FROM MobileTaskApiState s"
 						+ " WHERE s.taskSrNo = t.SR_NO))) ORDER BY t.SR_NO DESC", DaywiseTask.class)
 				.setParameter("company", actor.getCOMPANY())
 				.setParameter("actorId", actor.getLOGINID())
-				.setParameter("name", actor.getFULL_NAME()).list();
+				.setParameter("name", actor.getFULL_NAME());
+		if (!enrolledTaskIds.isEmpty()) {
+			query.setParameterList("enrolledTaskIds", enrolledTaskIds);
+		}
+		List<DaywiseTask> rows = query.list();
 		boolean uniqueName = Integer.valueOf(actor.getLOGINID()).equals(
 				uniqueLoginIdForFullName(actor.getFULL_NAME(), actor.getCOMPANY()));
-		rows.removeIf(task -> !taskBelongsToCompany(task, user)
-				|| (!uniqueName && currentSession().get(MobileTaskApiState.class, task.getSR_NO()) == null));
+		Map<Integer, Scope> scopes = completionScopes(rows);
+		rows.removeIf(task -> {
+			Scope completionScope = scopes.get(task.getSR_NO());
+			if (completionScope != null) {
+				if (!actor.getCOMPANY().equalsIgnoreCase(completionScope.company)) {
+					return true;
+				}
+				return assignedBy
+						? !Integer.valueOf(actor.getLOGINID()).equals(completionScope.assignerId)
+						: completionScope.assigneeId != actor.getLOGINID();
+			}
+			return !taskBelongsToCompany(task, user)
+					|| (!uniqueName && currentSession().get(MobileTaskApiState.class, task.getSR_NO()) == null);
+		});
 		return toTaskMaps(rows, user);
 	}
 
@@ -527,7 +545,10 @@ public class MobilePmsService {
 					throw new MobileApiException(HttpStatus.CONFLICT, "idempotency_record_stale",
 							"The original task for this Idempotency-Key no longer exists");
 				}
-				return toTaskMap(requireAuthorizedTask(existingTask.getSR_NO(), user));
+				DaywiseTask authorizedExisting = requireAuthorizedTask(existingTask.getSR_NO(), user);
+				Scope existingScope = completions.scope(authorizedExisting.getSR_NO(), false);
+				return taskWithCompletion(authorizedExisting, existingScope,
+						existingScope == null ? null : completions.actor(user));
 			}
 		}
 		String customer = trimOrEmpty(req.getCustomer());
@@ -546,8 +567,10 @@ public class MobilePmsService {
 		}
 		String module = nonEmptyOrDefault(req.getModule(), trimOrEmpty(req.getTitle()));
 		String description = trimOrEmpty(req.getDescription());
-		String assigneeIdentifier = !isBlank(req.getAssigneeId()) ? req.getAssigneeId() : req.getAssignedTo();
-		loginmaster assignee = resolveCompanyEmployee(assigneeIdentifier, actor.getCOMPANY(), true);
+		List<loginmaster> companyEmployees = companyDirectory(actor.getCOMPANY());
+		loginmaster assignee = !isBlank(req.getAssigneeId())
+				? resolveEmployeeById(req.getAssigneeId(), companyEmployees, true)
+				: resolveEmployeeByIdentifier(req.getAssignedTo(), companyEmployees, true);
 		String assignedTo = assignee == null ? "" : trimOrEmpty(assignee.getFULL_NAME());
 		String dueAt = !isBlank(req.getDueAt()) ? req.getDueAt().trim() : trimOrEmpty(req.getEndDate());
 
@@ -568,6 +591,9 @@ public class MobilePmsService {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_due_at",
 					"dueAt must be an ISO-8601 timestamp with an explicit UTC offset");
 		}
+
+		loginmaster teamLead = resolveTaskTeamLead(req, project, assignee, companyEmployees);
+		loginmaster reportingManager = resolveTaskReportingManager(req, assignee, teamLead, companyEmployees);
 
 		Integer maxSrNo = (Integer) currentSession()
 				.createQuery("SELECT MAX(SR_NO) FROM DaywiseTask")
@@ -592,26 +618,10 @@ public class MobilePmsService {
 		task.setWEIGHTAGE(nonEmptyOrDefault(req.getWeightage(), "0"));
 		task.setASSIGNBY(requireFullname(user));
 		task.setDEVELOPER_NAME(assignedTo);
-		String teamLeader = nonEmptyOrDefault(req.getTeamLeader(), "");
-		if (teamLeader.isEmpty() && project != null) {
-			MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, project.getSR_NO());
-			if (projectState != null && projectState.getTeamLeadLoginId() != null) {
-				loginmaster projectLead = currentSession().get(loginmaster.class, projectState.getTeamLeadLoginId());
-				teamLeader = projectLead == null ? "" : trimOrEmpty(projectLead.getFULL_NAME());
-			}
-		}
-		if (!teamLeader.isEmpty()) {
-			loginmaster verifiedLead = resolveCompanyEmployee(teamLeader, actor.getCOMPANY(), true);
-			if (verifiedLead == null) {
-				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
-						"teamLeader must identify one active employee in the company");
-			}
-			teamLeader = trimOrEmpty(verifiedLead.getFULL_NAME());
-		} else {
-			teamLeader = requireFullname(user);
-		}
-		task.setTEAM_LEADER(teamLeader);
-		task.setMANAGER_NAME(nonEmptyOrDefault(req.getManager(), ""));
+		task.setTEAM_LEADER(teamLead == null ? "" : trimOrEmpty(teamLead.getFULL_NAME()));
+		task.setMANAGER_NAME(reportingManager != null
+				? trimOrEmpty(reportingManager.getFULL_NAME())
+				: nonEmptyOrDefault(req.getManager(), ""));
 		task.setTESTER_NAME(nonEmptyOrDefault(req.getTester(), ""));
 		task.setSTART_DATE(trimOrEmpty(req.getStartDate()));
 		task.setEND_DATE(dueAt);
@@ -633,7 +643,16 @@ public class MobilePmsService {
 		state.setCreatedAt(savedAt);
 		state.setUpdatedAt(savedAt);
 		currentSession().save(state);
-		return toTaskMap(task);
+		currentSession().flush();
+		Scope scope = null;
+		if (completions.isEnabled() && teamLead != null) {
+			Integer managerId = reportingManager != null && reportingManager.getLOGINID() != teamLead.getLOGINID()
+					? reportingManager.getLOGINID()
+					: null;
+			scope = completions.enroll(task.getSR_NO(), actor.getCOMPANY(), assignee.getLOGINID(),
+					teamLead.getLOGINID(), managerId, actor.getLOGINID());
+		}
+		return taskWithCompletion(task, scope, scope == null ? null : completions.actor(user));
 	}
 
 	public Map<String, Object> reassignTask(int taskId, String assignedTo, MobileUserClaims user) {
@@ -1313,23 +1332,107 @@ public class MobilePmsService {
 		return accounts.get(0);
 	}
 
+	private loginmaster resolveTaskTeamLead(MobileCreateTaskRequest req, ProjectData project,
+			loginmaster assignee, List<loginmaster> companyEmployees) {
+		loginmaster teamLead = null;
+		if (!isBlank(req.getTeamLeadId())) {
+			teamLead = resolveEmployeeById(req.getTeamLeadId(), companyEmployees, true);
+			if (teamLead == null) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
+						"teamLeadId must identify one active employee in the company");
+			}
+		} else if (project != null) {
+			MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, project.getSR_NO());
+			if (projectState != null && projectState.getTeamLeadLoginId() != null) {
+				teamLead = resolveEmployeeById(projectState.getTeamLeadLoginId(), companyEmployees, true);
+				if (teamLead == null) {
+					throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
+							"Configured project Team Lead is missing or inactive in the company");
+				}
+			}
+		}
+		if (teamLead == null && !isBlank(req.getTeamLeader())) {
+			if (completions.isEnabled()) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
+						"teamLeadId is required; reviewers cannot be resolved by display name");
+			}
+			teamLead = resolveEmployeeByIdentifier(req.getTeamLeader(), companyEmployees, true);
+			if (teamLead == null) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
+						"teamLeader must identify one active employee in the company");
+			}
+		}
+		if (teamLead == null && project != null && completions.isEnabled()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
+					"teamLeadId or a configured project Team Lead is required for task assignment");
+		}
+		if (teamLead != null && teamLead.getLOGINID() == assignee.getLOGINID()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
+					"Team Lead must be different from the assigned developer");
+		}
+		return teamLead;
+	}
+
+	private loginmaster resolveTaskReportingManager(MobileCreateTaskRequest req, loginmaster assignee,
+			loginmaster teamLead, List<loginmaster> companyEmployees) {
+		if (!isBlank(req.getManagerId())) {
+			loginmaster explicit = resolveEmployeeById(req.getManagerId(), companyEmployees, true);
+			if (explicit == null) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_manager",
+						"managerId must identify one active employee in the company");
+			}
+			if (explicit.getLOGINID() == assignee.getLOGINID()
+					|| (teamLead != null && explicit.getLOGINID() == teamLead.getLOGINID())) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_manager",
+						"Reporting Manager must be different from the assignee and Team Lead");
+			}
+			return explicit;
+		}
+		return MobileReportingLine.resolveManager(assignee, companyEmployees);
+	}
+
 	@SuppressWarnings("unchecked")
+	private List<loginmaster> companyDirectory(String company) {
+		String companyName = trimOrEmpty(company);
+		if (companyName.isEmpty()) return List.of();
+		return currentSession().createQuery(
+				"FROM loginmaster WHERE COMPANY = :company", loginmaster.class)
+				.setParameter("company", companyName).list();
+	}
+
 	private loginmaster resolveCompanyEmployee(String identifier, String company, boolean activeOnly) {
 		String id = trimOrEmpty(identifier);
 		String companyName = trimOrEmpty(company);
 		if (id.isEmpty() || companyName.isEmpty()) return null;
-		List<loginmaster> employees = currentSession().createQuery(
-				"FROM loginmaster WHERE COMPANY = :company")
-				.setParameter("company", companyName).list();
-		List<loginmaster> matches = new ArrayList<>();
+		return resolveEmployeeByIdentifier(id, companyDirectory(companyName), activeOnly);
+	}
+
+	private static loginmaster resolveEmployeeById(String rawId, List<loginmaster> employees, boolean activeOnly) {
+		String trimmed = trimOrEmpty(rawId);
+		if (trimmed.isEmpty()) return null;
 		try {
-			int loginId = Integer.parseInt(id);
-			for (loginmaster employee : employees) {
-				if (employee.getLOGINID() == loginId && (!activeOnly || isActiveEmployee(employee))) return employee;
-			}
+			int loginId = Integer.parseInt(trimmed);
+			return loginId > 0 ? resolveEmployeeById(loginId, employees, activeOnly) : null;
 		} catch (NumberFormatException ignored) {
-			// Accept username or display name for existing mobile clients.
+			return null;
 		}
+	}
+
+	private static loginmaster resolveEmployeeById(int loginId, List<loginmaster> employees, boolean activeOnly) {
+		for (loginmaster employee : employees) {
+			if (employee.getLOGINID() == loginId && (!activeOnly || isActiveEmployee(employee))) {
+				return employee;
+			}
+		}
+		return null;
+	}
+
+	private static loginmaster resolveEmployeeByIdentifier(String identifier, List<loginmaster> employees, boolean activeOnly) {
+		String id = trimOrEmpty(identifier);
+		if (id.isEmpty()) return null;
+		loginmaster byId = resolveEmployeeById(id, employees, activeOnly);
+		if (byId != null) return byId;
+		List<loginmaster> matches = new ArrayList<>();
 		for (loginmaster employee : employees) {
 			if (activeOnly && !isActiveEmployee(employee)) continue;
 			if (id.equalsIgnoreCase(trimOrEmpty(employee.getUSERNAME()))
@@ -1349,6 +1452,8 @@ public class MobilePmsService {
 		if (scope.isEmpty()) return false;
 		MobileTaskApiState state = currentSession().get(MobileTaskApiState.class, task.getSR_NO());
 		if (state != null) return scope.equalsIgnoreCase(trimOrEmpty(state.getCompany()));
+		Scope completionScope = completions.scope(task.getSR_NO(), false);
+		if (completionScope != null) return scope.equalsIgnoreCase(trimOrEmpty(completionScope.company));
 		ProjectData project = resolveProject(task);
 		if (project != null) {
 			return projectBelongsToCompany(project, scope);
@@ -1459,7 +1564,8 @@ public class MobilePmsService {
 		String[] values = { String.valueOf(req.getProjectId()), req.getAssigneeId(), req.getAssignedTo(),
 			req.getCustomer(), req.getProductSuit(), req.getProductTool(), req.getFunctionName(), req.getModule(), req.getTitle(),
 			req.getSubModule(), req.getDescription(), req.getResponsibility(), req.getPriority(), req.getWeightage(),
-			req.getTeamLeader(), req.getManager(), req.getTester(), req.getStartDate(), req.getEndDate(), req.getDueAt(), req.getRemark() };
+			req.getTeamLeadId(), req.getTeamLeader(), req.getManagerId(), req.getManager(), req.getTester(),
+			req.getStartDate(), req.getEndDate(), req.getDueAt(), req.getRemark() };
 		StringBuilder payload = new StringBuilder();
 		for (String value : values) payload.append(value == null ? "" : value.trim()).append('\u001f');
 		return sha256(payload.toString());

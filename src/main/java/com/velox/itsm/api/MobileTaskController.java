@@ -1,10 +1,12 @@
 package com.velox.itsm.api;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import javax.servlet.http.HttpServletRequest;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -27,9 +29,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class MobileTaskController {
 
 	private final MobilePmsService pmsService;
+	private final MobileTaskCompletionReconciliationService reconciliationService;
 
 	public MobileTaskController(MobilePmsService pmsService) {
+		this(pmsService, null);
+	}
+
+	@Autowired
+	public MobileTaskController(MobilePmsService pmsService,
+			MobileTaskCompletionReconciliationService reconciliationService) {
 		this.pmsService = pmsService;
+		this.reconciliationService = reconciliationService;
 	}
 
 	@GetMapping("/assigned-to-me")
@@ -101,6 +111,22 @@ public class MobileTaskController {
 	public ResponseEntity<Map<String, Object>> completionReviews(@RequestParam(required = false) String after,
 			HttpServletRequest request) {
 		return noStore(pmsService.getCompletionReviews(JwtAuthInterceptor.requireUser(request), after));
+	}
+
+	@PostMapping("/completion-reconcile")
+	public ResponseEntity<Map<String, Object>> reconcileCompletions(
+			@RequestBody(required = false) Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims admin = MobileRoleGuard.requireAdmin(request);
+		if (reconciliationService == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "not_found",
+					"Task completion reconciliation is unavailable");
+		}
+		boolean dryRun = body != null && Boolean.TRUE.equals(body.get("dryRun"));
+		List<Integer> excludeTaskIds = parseOptionalIdList(body == null ? null : body.get("excludeTaskIds"), "excludeTaskIds");
+		List<Integer> taskIds = parseOptionalIdList(body == null ? null : body.get("taskIds"), "taskIds");
+		return noStore(reconciliationService.reconcileOpenTasks(
+				admin.getCompany(), dryRun, excludeTaskIds, taskIds));
 	}
 
 	@PostMapping("/{id}/completion/submit")
@@ -245,6 +271,30 @@ public class MobileTaskController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(body);
+	}
+
+	private static List<Integer> parseOptionalIdList(Object raw, String field) {
+		if (raw == null) {
+			return List.of();
+		}
+		if (!(raw instanceof List<?>)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", field + " must be a list of integers");
+		}
+		List<?> items = (List<?>) raw;
+		List<Integer> ids = new ArrayList<>(items.size());
+		for (Object item : items) {
+			if (item instanceof Number) {
+				ids.add(((Number) item).intValue());
+			} else if (item != null) {
+				try {
+					ids.add(Integer.valueOf(item.toString().trim()));
+				} catch (NumberFormatException ex) {
+					throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+							field + " must contain valid integers");
+				}
+			}
+		}
+		return ids;
 	}
 
 	private static Long parseRevision(String value) {

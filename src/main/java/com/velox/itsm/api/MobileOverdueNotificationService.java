@@ -17,6 +17,7 @@ import org.hibernate.LockMode;
 import org.hibernate.Query;
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -39,11 +40,19 @@ public class MobileOverdueNotificationService {
 
 	private final SessionFactory sessionFactory;
 	private final boolean enabled;
+	private final MobileTaskCompletionService completions;
 
+	public MobileOverdueNotificationService(SessionFactory sessionFactory, boolean enabled) {
+		this(sessionFactory, enabled, null);
+	}
+
+	@Autowired
 	public MobileOverdueNotificationService(SessionFactory sessionFactory,
-			@Value("${pms.notifications.overdue.enabled:false}") boolean enabled) {
+			@Value("${pms.notifications.overdue.enabled:false}") boolean enabled,
+			MobileTaskCompletionService completions) {
 		this.sessionFactory = sessionFactory;
 		this.enabled = enabled;
+		this.completions = completions;
 	}
 
 	public Map<String, Object> registerDevice(MobileUserClaims actor, MobileDeviceTokenRequest request) {
@@ -218,10 +227,7 @@ public class MobileOverdueNotificationService {
 				"SELECT COUNT(*) FROM TaskOverdueDelivery WHERE EVENT_KEY = :eventKey");
 		existing.setParameter("eventKey", eventKey);
 		if (((Number) existing.uniqueResult()).longValue() > 0) {
-			if ("ASSIGNEE".equals(stage)) {
-				deliverAssigneeEmail(task, due, company, recipient, taskKey, deadlineKey, now);
-				recordPushDeliveryState(task, due, company, recipient, taskKey, deadlineKey, now);
-			}
+			afterStageEventRecorded(task, due, company, stage, recipient, taskKey, deadlineKey, now);
 			return;
 		}
 		TaskOverdueDelivery event = new TaskOverdueDelivery();
@@ -243,9 +249,16 @@ public class MobileOverdueNotificationService {
 		event.setCreatedAt(now);
 		event.setUpdatedAt(now);
 		currentSession().save(event);
+		afterStageEventRecorded(task, due, company, stage, recipient, taskKey, deadlineKey, now);
+	}
+
+	private void afterStageEventRecorded(DaywiseTask task, LocalDateTime due, String company, String stage,
+			loginmaster recipient, String taskKey, String deadlineKey, LocalDateTime now) {
 		if ("ASSIGNEE".equals(stage)) {
 			deliverAssigneeEmail(task, due, company, recipient, taskKey, deadlineKey, now);
 			recordPushDeliveryState(task, due, company, recipient, taskKey, deadlineKey, now);
+		} else if (completions != null && "ADMIN".equals(stage)) {
+			completions.markAdminEscalated(task.getSR_NO(), now.atOffset(ZoneOffset.UTC).toString());
 		}
 	}
 

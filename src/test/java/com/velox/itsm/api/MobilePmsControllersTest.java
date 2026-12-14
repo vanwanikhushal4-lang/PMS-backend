@@ -33,6 +33,7 @@ class MobilePmsControllersTest {
 
 	private JwtService jwtService;
 	private MobilePmsService pmsService;
+	private MobileTaskCompletionReconciliationService reconciliationService;
 	private MobileUserService userService;
 	private MobileDocumentService documentService;
 	private MobilePmsDashboardService dashboardService;
@@ -43,6 +44,7 @@ class MobilePmsControllersTest {
 	void setUp() {
 		jwtService = new JwtService(TEST_SECRET, 60_000L);
 		pmsService = mock(MobilePmsService.class);
+		reconciliationService = mock(MobileTaskCompletionReconciliationService.class);
 		userService = mock(MobileUserService.class);
 		documentService = mock(MobileDocumentService.class);
 		dashboardService = mock(MobilePmsDashboardService.class);
@@ -50,7 +52,7 @@ class MobilePmsControllersTest {
 
 		mockMvc = MockMvcBuilders.standaloneSetup(
 				new MobileProjectController(pmsService),
-				new MobileTaskController(pmsService),
+				new MobileTaskController(pmsService, reconciliationService),
 				new MobileUserController(userService),
 				new MobileDocumentController(documentService),
 				new MobilePmsDashboardController(dashboardService),
@@ -157,6 +159,21 @@ class MobilePmsControllersTest {
 				.header("Idempotency-Key", "invalid-key")
 				.contentType(MediaType.APPLICATION_JSON).content("{\"revision\":\"1\",\"decision\":\"submit\"}"))
 				.andExpect(status().isBadRequest());
+
+		when(reconciliationService.reconcileOpenTasks(eq("Velox"), eq(true), eq(Collections.singletonList(99)), eq(Collections.emptyList())))
+				.thenReturn(Map.of("dryRun", true, "enrolledCount", 0, "wouldEnrollCount", 1));
+		mockMvc.perform(post("/api/mobile/tasks/completion-reconcile"))
+				.andExpect(status().isUnauthorized());
+		mockMvc.perform(post("/api/mobile/tasks/completion-reconcile")
+				.header("Authorization", tokenFor("pm1", "Head_Projects")))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(post("/api/mobile/tasks/completion-reconcile")
+				.header("Authorization", tokenFor("admin1", "Admin"))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"dryRun\":true,\"excludeTaskIds\":[99]}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.dryRun").value(true))
+				.andExpect(jsonPath("$.wouldEnrollCount").value(1));
 	}
 
 	@Test
