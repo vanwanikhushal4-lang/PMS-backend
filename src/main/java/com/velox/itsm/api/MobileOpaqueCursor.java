@@ -155,11 +155,19 @@ public class MobileOpaqueCursor {
 		}
 
 		public static CursorBinding forDirectory(String company, int actorLoginId, String scope) {
-			return new CursorBinding(company, actorLoginId, scope, null, null, null, null);
+			return forDirectory(company, actorLoginId, scope, null);
+		}
+
+		public static CursorBinding forDirectory(String company, int actorLoginId, String scope, String query) {
+			return new CursorBinding(company, actorLoginId, scope, null, null, null, query);
 		}
 
 		public static CursorBinding forProjectTeam(String company, int actorLoginId, int projectId) {
-			return new CursorBinding(company, actorLoginId, "project.team", projectId, null, null, null);
+			return forProjectTeam(company, actorLoginId, projectId, null);
+		}
+
+		public static CursorBinding forProjectTeam(String company, int actorLoginId, int projectId, String query) {
+			return new CursorBinding(company, actorLoginId, "project.team", projectId, null, null, query);
 		}
 
 		public static CursorBinding forProjectTasks(String company, int actorLoginId, int projectId,
@@ -171,6 +179,12 @@ public class MobileOpaqueCursor {
 				Integer projectId, Integer taskId, String query) {
 			return new CursorBinding(company, actorLoginId, "assign.options:" + normalize(scope),
 					projectId, taskId, null, query);
+		}
+
+		public static CursorBinding forDocumentPeopleOptions(String company, int actorLoginId, String purpose,
+				Integer projectId, Integer recordId, String query) {
+			return new CursorBinding(company, actorLoginId, "documents.people-options:" + normalize(purpose),
+					projectId, recordId, null, query);
 		}
 
 		public static CursorBinding forStaffingOptions(String company, int actorLoginId, String role,

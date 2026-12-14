@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import org.hibernate.Query;
 import org.hibernate.Session;
@@ -36,7 +38,9 @@ import org.springframework.web.multipart.MultipartFile;
 
 import com.velox.itsm.api.MobileHierarchyResolver.DirectoryGraph;
 import com.velox.itsm.api.MobileHierarchyResolver.ScopeResult;
+import com.velox.itsm.api.MobileOpaqueCursor.CursorBinding;
 import com.velox.itsm.model.MobileProjectApiState;
+import com.velox.itsm.model.ProjectData;
 import com.velox.itsm.model.ProjectKickOfMeeting;
 import com.velox.itsm.model.PurchaseOrder;
 import com.velox.itsm.model.UnderstandingDoc;
@@ -56,21 +60,31 @@ public class MobileDocumentService {
 	private final SessionFactory sessionFactory;
 	private final Path uploadRoot;
 	private final MobileHierarchyResolver hierarchyResolver;
+	private final MobileOpaqueCursor opaqueCursor;
 
 	public MobileDocumentService(
 			SessionFactory sessionFactory,
 			@Value("${mobile.upload-dir:C:/SCM}") String uploadDir) {
-		this(sessionFactory, uploadDir, new MobileHierarchyResolver());
+		this(sessionFactory, uploadDir, new MobileHierarchyResolver(), new MobileOpaqueCursor());
+	}
+
+	public MobileDocumentService(
+			SessionFactory sessionFactory,
+			@Value("${mobile.upload-dir:C:/SCM}") String uploadDir,
+			MobileHierarchyResolver hierarchyResolver) {
+		this(sessionFactory, uploadDir, hierarchyResolver, new MobileOpaqueCursor());
 	}
 
 	@Autowired
 	public MobileDocumentService(
 			SessionFactory sessionFactory,
 			@Value("${mobile.upload-dir:C:/SCM}") String uploadDir,
-			MobileHierarchyResolver hierarchyResolver) {
+			MobileHierarchyResolver hierarchyResolver,
+			MobileOpaqueCursor opaqueCursor) {
 		this.sessionFactory = sessionFactory;
 		this.uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
 		this.hierarchyResolver = hierarchyResolver;
+		this.opaqueCursor = opaqueCursor;
 	}
 
 	@Transactional(readOnly = true)
@@ -254,7 +268,96 @@ public class MobileDocumentService {
 	}
 
 	@Transactional(readOnly = true)
+	public Map<String, Object> getDocumentPeopleOptions(
+			MobileUserClaims user,
+			Integer projectId,
+			String purpose,
+			Integer recordId,
+			String q,
+			String afterCursor) {
+		requireDocumentAuthorAccess(user);
+		String normalizedPurpose = trimOrEmpty(purpose).toLowerCase(Locale.ROOT);
+		if (!"requirement".equals(normalizedPurpose) && !"understanding".equals(normalizedPurpose)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"purpose must be 'requirement' or 'understanding'");
+		}
+		if (projectId == null || projectId <= 0) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"projectId must be a positive project ID");
+		}
+		if (recordId != null && recordId <= 0) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"recordId must be a positive document ID");
+		}
+
+		DocumentContextScope ctx = resolveDocumentProjectContext(user, projectId);
+		if (recordId != null) {
+			validateDocumentRecordForProject(normalizedPurpose, recordId, ctx.project, ctx.company, ctx.allUsers);
+		}
+
+		String queryFilter = trimOrEmpty(q);
+		String lowerQuery = queryFilter.toLowerCase(Locale.ROOT);
+		CursorBinding binding = CursorBinding.forDocumentPeopleOptions(
+				ctx.company, ctx.actor.getLOGINID(), normalizedPurpose, projectId, recordId, queryFilter);
+		Integer afterId = opaqueCursor.decode(afterCursor, binding);
+
+		List<Map<String, Object>> items = new ArrayList<>(MobileHierarchyResolver.DEFAULT_PAGE_SIZE);
+		Integer nextLastId = null;
+		boolean hasMore = false;
+		for (Integer id : ctx.eligibleIds) {
+			if (afterId != null && id <= afterId) continue;
+			loginmaster emp = ctx.graph.activeById.get(id);
+			if (emp == null) continue;
+			String name = nonEmptyOrDefault(emp.getFULL_NAME(), trimOrEmpty(emp.getUSERNAME()));
+			String username = trimOrEmpty(emp.getUSERNAME());
+			String dept = nonEmptyOrDefault(emp.getDEPARTMENT(), "NA");
+			String role = nonEmptyOrDefault(emp.getDESIGNATION(), nonEmptyOrDefault(emp.getROLE_TYPE(), "Employee"));
+			if (!lowerQuery.isEmpty()
+					&& !name.toLowerCase(Locale.ROOT).contains(lowerQuery)
+					&& !username.toLowerCase(Locale.ROOT).contains(lowerQuery)
+					&& !dept.toLowerCase(Locale.ROOT).contains(lowerQuery)
+					&& !role.toLowerCase(Locale.ROOT).contains(lowerQuery)) {
+				continue;
+			}
+			if (items.size() < MobileHierarchyResolver.DEFAULT_PAGE_SIZE) {
+				Map<String, Object> item = new LinkedHashMap<>();
+				item.put("id", emp.getLOGINID());
+				item.put("name", name);
+				item.put("role", role);
+				item.put("department", dept);
+				String leadName = resolveTeamLeadLabel(emp, ctx.projectState, ctx.graph);
+				if (!leadName.isEmpty()) {
+					item.put("teamLead", leadName);
+				}
+				String managerName = resolveManagerLabel(emp, ctx.projectState, ctx.graph);
+				if (!managerName.isEmpty()) {
+					item.put("manager", managerName);
+				}
+				items.add(item);
+				nextLastId = emp.getLOGINID();
+			} else {
+				hasMore = true;
+				break;
+			}
+		}
+
+		Map<String, Object> response = new LinkedHashMap<>();
+		response.put("scope", ctx.scopeName);
+		response.put("projectId", projectId);
+		response.put("purpose", normalizedPurpose);
+		if (recordId != null) {
+			response.put("recordId", recordId);
+		}
+		response.put("items", items);
+		response.put("nextCursor", hasMore && nextLastId != null
+				? opaqueCursor.encode(nextLastId, binding)
+				: null);
+		return response;
+	}
+
+	@Transactional(readOnly = true)
 	public Map<String, Object> getKickoffPeopleOptions(MobileUserClaims user, String q) {
+		requireKickoffAccess(user);
 		KickoffScope scope = resolveKickoffScope(user);
 		String filter = trimOrEmpty(q).toLowerCase(Locale.ROOT);
 		List<Map<String, Object>> items = new ArrayList<>();
@@ -286,6 +389,7 @@ public class MobileDocumentService {
 	}
 
 	public Map<String, Object> scheduleKickoff(MobileKickoffRequest req, MobileUserClaims user) {
+		requireKickoffAccess(user);
 		if (req == null) {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
 					"Kickoff payload is required");
@@ -301,14 +405,14 @@ public class MobileDocumentService {
 		}
 
 		KickoffScope kickoffScope = resolveKickoffScope(user);
-		String projectHead = kickoffScope.resolveAndAuthorizeParticipant(
-				nonEmptyOrDefault(req.getProjectHead(), user.getFullname()), "projectHead");
-		String salesManager = kickoffScope.resolveAndAuthorizeParticipant(
-				nonEmptyOrDefault(req.getSalesManager(), "NA"), "salesManager");
-		String productionManager = kickoffScope.resolveAndAuthorizeParticipant(
-				nonEmptyOrDefault(req.getProductionManager(), "NA"), "productionManager");
-		String personInMeeting = kickoffScope.resolveAndAuthorizeParticipant(
-				nonEmptyOrDefault(req.getPersonInMeeting(), "NA"), "personInMeeting");
+		ResolvedParticipants projectHeadRes = kickoffScope.resolveAndAuthorizeParticipantList(
+				nonEmptyOrDefault(req.getProjectHead(), user.getFullname()), "projectHead", false);
+		ResolvedParticipants salesMgrRes = kickoffScope.resolveAndAuthorizeParticipantList(
+				nonEmptyOrDefault(req.getSalesManager(), "NA"), "salesManager", false);
+		ResolvedParticipants prodMgrRes = kickoffScope.resolveAndAuthorizeParticipantList(
+				nonEmptyOrDefault(req.getProductionManager(), "NA"), "productionManager", false);
+		ResolvedParticipants attendeesRes = kickoffScope.resolveAndAuthorizeParticipantList(
+				nonEmptyOrDefault(req.getPersonInMeeting(), "NA"), "personInMeeting", true);
 
 		Integer maxSrNo = (Integer) currentSession()
 				.createQuery("SELECT MAX(SR_NO) FROM ProjectKickOfMeeting")
@@ -317,27 +421,59 @@ public class MobileDocumentService {
 
 		ProjectKickOfMeeting kom = new ProjectKickOfMeeting();
 		kom.setSR_NO(nextSrNo);
-		kom.setProjectHead(projectHead);
-		kom.setSalesManager(salesManager);
-		kom.setProductionManager(productionManager);
+		kom.setProjectHead(projectHeadRes.formattedNames);
+		kom.setSalesManager(salesMgrRes.formattedNames);
+		kom.setProductionManager(prodMgrRes.formattedNames);
 		kom.setDate(date);
 		kom.setTypesMeeting(typesMeeting);
 		kom.setTypesOfRooms(nonEmptyOrDefault(req.getTypesOfRooms(), "NA"));
 		kom.setRoomCapacity(nonEmptyOrDefault(req.getRoomCapacity(), "NA"));
-		kom.setPersonInMetting(personInMeeting);
+		kom.setPersonInMetting(attendeesRes.formattedNames);
 		kom.setPo_Number(poNumber);
 		kom.setUD_number(udNumber.isEmpty() ? "NA" : udNumber);
 		kom.setGeneratedLink(nonEmptyOrDefault(req.getGeneratedLink(), ""));
 		kom.setStatus("Scheduled");
 		currentSession().save(kom);
-		return toKickoffMap(kom);
+		Map<String, Object> receipt = toKickoffMap(kom);
+		if (!projectHeadRes.ids.isEmpty()) {
+			receipt.put("projectHeadId", projectHeadRes.ids.get(0));
+		}
+		if (!salesMgrRes.ids.isEmpty()) {
+			receipt.put("salesManagerId", salesMgrRes.ids.get(0));
+		}
+		if (!prodMgrRes.ids.isEmpty()) {
+			receipt.put("productionManagerId", prodMgrRes.ids.get(0));
+		}
+		if (!attendeesRes.ids.isEmpty()) {
+			receipt.put("participantIds", attendeesRes.ids);
+		}
+		return receipt;
 	}
 
 	public Map<String, Object> createRequirement(Map<String, Object> body, MobileUserClaims user) {
+		requireDocumentAuthorAccess(user);
+		Integer projectId = parseOptionalPositiveId(body == null ? null : body.get("projectId"), "projectId");
+		DocumentContextScope ctx = resolveDocumentProjectContext(user, projectId);
+
 		String poNumber = reqField(body, "poNumber");
-		String productSuit = reqField(body, "productSuit");
-		String securityTool = reqField(body, "securityTool");
-		String functionName = optField(body, "functionName", "Implementation");
+		String productSuit = optField(body, "productSuit",
+				ctx.project == null ? "" : trimOrEmpty(ctx.project.getPRODUCTSUIT()));
+		if (productSuit.isEmpty()) {
+			productSuit = reqField(body, "productSuit");
+		}
+		String securityTool = optField(body, "securityTool",
+				ctx.project == null ? "" : trimOrEmpty(ctx.project.getPRODUCTTOOL()));
+		if (securityTool.isEmpty()) {
+			securityTool = reqField(body, "securityTool");
+		}
+		String functionName = optField(body, "functionName",
+				ctx.project == null ? "Implementation" : nonEmptyOrDefault(ctx.project.getFUNCTION_NAME(), "Implementation"));
+
+		String rawPmId = optField(body, "productManagerId", "");
+		String rawPmName = optField(body, "productManager", "");
+		ResolvedParticipant productManager = resolveOptionalDocumentPerson(
+				rawPmId, rawPmName, "productManager", ctx,
+				nonEmptyOrDefault(user.getFullname(), user.getUsername()));
 
 		int srNo = nextId(currentSession(), "requirementDocument", "SR_NO");
 		requirementDocument rd = new requirementDocument();
@@ -346,7 +482,7 @@ public class MobileDocumentService {
 		rd.setPOnumber(poNumber);
 		rd.setProductSuitName(productSuit);
 		rd.setSecurityTool(securityTool);
-		rd.setProductManager(optField(body, "productManager", nonEmptyOrDefault(user.getFullname(), user.getUsername())));
+		rd.setProductManager(productManager.displayName);
 		rd.setFunctionName(functionName);
 		rd.setDesignation(optField(body, "designation", "NA"));
 		rd.setUserName(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
@@ -357,7 +493,14 @@ public class MobileDocumentService {
 		rd.setDate(LocalDate.now().format(DATE_FORMAT));
 		rd.setRDStatus("RD Pending For Approval");
 		currentSession().save(rd);
-		return toRequirementMap(rd);
+		Map<String, Object> response = toRequirementMap(rd);
+		if (projectId != null) {
+			response.put("projectId", projectId);
+		}
+		if (productManager.loginId != null) {
+			response.put("productManagerId", productManager.loginId);
+		}
+		return response;
 	}
 
 	public Map<String, Object> siReviewRequirement(int id, MobileDocumentReviewRequest req, MobileUserClaims user) {
@@ -377,9 +520,34 @@ public class MobileDocumentService {
 	}
 
 	public Map<String, Object> createUnderstanding(Map<String, Object> body, MobileUserClaims user) {
+		requireDocumentAuthorAccess(user);
+		Integer projectId = parseOptionalPositiveId(body == null ? null : body.get("projectId"), "projectId");
+		DocumentContextScope ctx = resolveDocumentProjectContext(user, projectId);
+
 		String poNumber = reqField(body, "poNumber");
-		String productSuite = reqField(body, "productSuite");
-		String securityTool = reqField(body, "securityTool");
+		String productSuite = optField(body, "productSuite",
+				ctx.project == null ? "" : trimOrEmpty(ctx.project.getPRODUCTSUIT()));
+		if (productSuite.isEmpty()) {
+			productSuite = reqField(body, "productSuite");
+		}
+		String securityTool = optField(body, "securityTool",
+				ctx.project == null ? "" : trimOrEmpty(ctx.project.getPRODUCTTOOL()));
+		if (securityTool.isEmpty()) {
+			securityTool = reqField(body, "securityTool");
+		}
+
+		ResolvedParticipant productManager = resolveOptionalDocumentPerson(
+				optField(body, "productManagerId", ""),
+				optField(body, "productManager", ""),
+				"productManager", ctx, nonEmptyOrDefault(user.getFullname(), user.getUsername()));
+		String rawTeamLeadId = optField(body, "teamLeadId", optField(body, "teamLeaderId", ""));
+		ResolvedParticipant teamLeader = resolveOptionalDocumentPerson(
+				rawTeamLeadId, optField(body, "teamLeader", ""),
+				"teamLeader", ctx, "NA");
+		ResolvedParticipants developers = resolveOptionalDocumentPersonList(
+				body == null ? null : body.get("developerIds"),
+				optField(body, "developers", ""),
+				"developers", ctx);
 
 		int srNo = nextId(currentSession(), "UnderstandingDoc", "SR_NO");
 		UnderstandingDoc ud = new UnderstandingDoc();
@@ -389,15 +557,16 @@ public class MobileDocumentService {
 		ud.setPOnumber(poNumber);
 		ud.setProductSuite(productSuite);
 		ud.setSecurityTool(securityTool);
-		ud.setProductManager(optField(body, "productManager", nonEmptyOrDefault(user.getFullname(), user.getUsername())));
-		ud.setFunctionName(optField(body, "functionName", "Implementation"));
+		ud.setProductManager(productManager.displayName);
+		ud.setFunctionName(optField(body, "functionName",
+				ctx.project == null ? "Implementation" : nonEmptyOrDefault(ctx.project.getFUNCTION_NAME(), "Implementation")));
 		ud.setDesignation(optField(body, "designation", "NA"));
 		ud.setUsername(nonEmptyOrDefault(user.getFullname(), user.getUsername()));
 		ud.setUserID(nonEmptyOrDefault(user.getUsername(), "NA"));
 		ud.setDescription(optField(body, "description", ""));
 		ud.setNewRow(optField(body, "newRow", ""));
-		ud.setTeam_Leader(optField(body, "teamLeader", "NA"));
-		ud.setDevelopers(optField(body, "developers", "NA"));
+		ud.setTeam_Leader(teamLeader.displayName);
+		ud.setDevelopers(developers.formattedNames);
 		ud.setUdNote(optField(body, "udNote", ""));
 		ud.setRdNote(optField(body, "rdNote", ""));
 		ud.setProjectDesc(optField(body, "projectDesc", ""));
@@ -411,7 +580,20 @@ public class MobileDocumentService {
 		ud.setDate(LocalDate.now().format(DATE_FORMAT));
 		ud.setUDStatus("UD Pending For Approval");
 		currentSession().save(ud);
-		return toUnderstandingMap(ud);
+		Map<String, Object> response = toUnderstandingMap(ud);
+		if (projectId != null) {
+			response.put("projectId", projectId);
+		}
+		if (productManager.loginId != null) {
+			response.put("productManagerId", productManager.loginId);
+		}
+		if (teamLeader.loginId != null) {
+			response.put("teamLeadId", teamLeader.loginId);
+		}
+		if (!developers.ids.isEmpty()) {
+			response.put("developerIds", developers.ids);
+		}
+		return response;
 	}
 
 	public Map<String, Object> siReviewUnderstanding(int id, MobileDocumentReviewRequest req, MobileUserClaims user) {
@@ -863,6 +1045,493 @@ public class MobileDocumentService {
 		return value == null ? "" : value.trim();
 	}
 
+	private static void requireDocumentAuthorAccess(MobileUserClaims user) {
+		if (user == null) {
+			throw new MobileApiException(HttpStatus.UNAUTHORIZED, "unauthorized", "Authentication required");
+		}
+		String role = trimOrEmpty(user.getRole());
+		boolean allowed = "MD".equalsIgnoreCase(role)
+				|| "Admin".equalsIgnoreCase(role)
+				|| "Head_Projects".equalsIgnoreCase(role)
+				|| "Project Manager".equalsIgnoreCase(role)
+				|| "Project_Manager".equalsIgnoreCase(role)
+				|| "Team Lead".equalsIgnoreCase(role)
+				|| "Implementor".equalsIgnoreCase(role)
+				|| "Sales_Initiator".equalsIgnoreCase(role)
+				|| "Sales_Manager".equalsIgnoreCase(role)
+				|| "SI".equalsIgnoreCase(role)
+				|| MobileRoleGuard.hasPermission(user, "projects.requirements-submitted")
+				|| MobileRoleGuard.hasPermission(user, "projects.requirement-review")
+				|| MobileRoleGuard.hasPermission(user, "projects.understanding-review")
+				|| MobileRoleGuard.hasPermission(user, "documents.author");
+		if (!allowed) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Your role is not authorized to author project documents");
+		}
+	}
+
+	private static void requireKickoffAccess(MobileUserClaims user) {
+		if (user == null) {
+			throw new MobileApiException(HttpStatus.UNAUTHORIZED, "unauthorized", "Authentication required");
+		}
+		String role = trimOrEmpty(user.getRole());
+		boolean allowed = "MD".equalsIgnoreCase(role)
+				|| "Admin".equalsIgnoreCase(role)
+				|| "Head_Projects".equalsIgnoreCase(role)
+				|| "Project Manager".equalsIgnoreCase(role)
+				|| "Project_Manager".equalsIgnoreCase(role)
+				|| "Team Lead".equalsIgnoreCase(role)
+				|| "Implementor".equalsIgnoreCase(role)
+				|| "Sales_Initiator".equalsIgnoreCase(role)
+				|| "Sales_Manager".equalsIgnoreCase(role)
+				|| "SI".equalsIgnoreCase(role)
+				|| MobileRoleGuard.hasPermission(user, "PMS")
+				|| MobileRoleGuard.hasPermission(user, "Projects")
+				|| MobileRoleGuard.hasPermission(user, "projects.kickoff-schedule");
+		if (!allowed) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Your role is not authorized to access kickoff scheduling");
+		}
+	}
+
+	private static Integer parseOptionalPositiveId(Object rawValue, String fieldName) {
+		if (rawValue == null) {
+			return null;
+		}
+		if (rawValue instanceof Number) {
+			int val = ((Number) rawValue).intValue();
+			if (val <= 0) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+						fieldName + " must be a positive integer");
+			}
+			return val;
+		}
+		String text = trimOrEmpty(rawValue.toString());
+		if (text.isEmpty()) {
+			return null;
+		}
+		try {
+			int val = Integer.parseInt(text);
+			if (val <= 0) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+						fieldName + " must be a positive integer");
+			}
+			return val;
+		} catch (NumberFormatException ex) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					fieldName + " must be a positive integer");
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private DocumentContextScope resolveDocumentProjectContext(MobileUserClaims user, Integer projectId) {
+		String company = trimOrEmpty(user.getCompany());
+		String username = trimOrEmpty(user.getUsername());
+		if (company.isEmpty() || username.isEmpty()) {
+			throw new MobileApiException(HttpStatus.UNAUTHORIZED, "unauthorized",
+					"Authenticated account is missing its username or company");
+		}
+		List<loginmaster> allUsers = currentSession().createQuery(
+				"FROM loginmaster ORDER BY LOGINID ASC", loginmaster.class)
+				.list();
+		List<loginmaster> companyUsers = new ArrayList<>();
+		loginmaster activeActor = null;
+		for (loginmaster emp : allUsers) {
+			if (company.equalsIgnoreCase(trimOrEmpty(emp.getCOMPANY()))) {
+				companyUsers.add(emp);
+				if (MobileReportingLine.isActive(emp)
+						&& username.equalsIgnoreCase(trimOrEmpty(emp.getUSERNAME()))) {
+					activeActor = emp;
+				}
+			}
+		}
+		if (activeActor == null) {
+			throw new MobileApiException(HttpStatus.UNAUTHORIZED, "account_unresolved",
+					"Authenticated employee account could not be resolved uniquely");
+		}
+		DirectoryGraph graph = hierarchyResolver.buildGraph(company, companyUsers);
+		List<MobileProjectApiState> projects = currentSession().createQuery(
+				"FROM MobileProjectApiState WHERE LOWER(company) = LOWER(:company) ORDER BY projectSrNo ASC",
+				MobileProjectApiState.class)
+				.setParameter("company", company)
+				.list();
+		Map<Integer, Set<Integer>> assigneesByProject = loadAssigneesByProject(company);
+
+		if (projectId == null) {
+			ScopeResult dirScope = hierarchyResolver.resolveDirectoryScope(
+					activeActor, graph, projects, assigneesByProject);
+			return new DocumentContextScope(
+					company, activeActor, graph, null, null,
+					dirScope.scope, new TreeSet<>(dirScope.memberIds), allUsers);
+		}
+
+		ProjectData project = requireEntity(currentSession(), ProjectData.class, projectId, "Project not found");
+		MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, projectId);
+		if (!projectBelongsToCompany(project, projectState, company, allUsers)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Project is outside the authenticated company");
+		}
+
+		String role = trimOrEmpty(user.getRole());
+		boolean isMd = "MD".equalsIgnoreCase(role);
+		boolean isAdmin = "Admin".equalsIgnoreCase(role);
+		boolean isDeliveryStaff = "Implementor".equalsIgnoreCase(role)
+				|| "Head_Projects".equalsIgnoreCase(role)
+				|| "Sales_Initiator".equalsIgnoreCase(role)
+				|| "Sales_Manager".equalsIgnoreCase(role)
+				|| "SI".equalsIgnoreCase(role);
+
+		if (projectState != null) {
+			int pmId = projectState.getProjectManagerLoginId();
+			Integer leadId = projectState.getTeamLeadLoginId();
+			boolean isPm = pmId == activeActor.getLOGINID();
+			boolean isLead = leadId != null && leadId == activeActor.getLOGINID();
+			boolean inProjectHierarchy = isDeliveryStaff && (graph.isInSubtree(pmId, activeActor.getLOGINID())
+					|| graph.isInSubtree(activeActor.getLOGINID(), pmId)
+					|| matchesEmployeeName(project.getSUBMITTEDBY(), activeActor, companyUsers));
+			if (!isMd && !isAdmin && !isPm && !isLead && !inProjectHierarchy) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"You do not have document authoring access for this project");
+			}
+
+			TreeSet<Integer> eligible = new TreeSet<>();
+			if (graph.activeById.containsKey(pmId)) {
+				eligible.add(pmId);
+			}
+			if (leadId != null && graph.activeById.containsKey(leadId)) {
+				eligible.add(leadId);
+				eligible.addAll(graph.collectSubtree(leadId));
+			} else if (graph.activeById.containsKey(pmId)) {
+				eligible.addAll(graph.collectSubtree(pmId));
+			}
+			for (Integer assigneeId : assigneesByProject.getOrDefault(projectId, Collections.emptySet())) {
+				if (graph.activeById.containsKey(assigneeId)) {
+					eligible.add(assigneeId);
+				}
+			}
+			return new DocumentContextScope(
+					company, activeActor, graph, project, projectState,
+					"project", eligible, allUsers);
+		}
+
+		ScopeResult dirScope = hierarchyResolver.resolveDirectoryScope(
+				activeActor, graph, projects, assigneesByProject);
+		boolean legacyAllowed = isMd || isAdmin
+				|| matchesEmployeeName(project.getSUBMITTEDBY(), activeActor, companyUsers)
+				|| isDeliveryStaff;
+		if (!legacyAllowed) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"You do not have document authoring access for this project");
+		}
+		return new DocumentContextScope(
+				company, activeActor, graph, project, null,
+				dirScope.scope, new TreeSet<>(dirScope.memberIds), allUsers);
+	}
+
+	private void validateDocumentRecordForProject(
+			String purpose,
+			int recordId,
+			ProjectData project,
+			String company,
+			List<loginmaster> allUsers) {
+		String projectSuit = trimOrEmpty(project.getPRODUCTSUIT());
+		String projectTool = trimOrEmpty(project.getPRODUCTTOOL());
+		if ("requirement".equals(purpose)) {
+			requirementDocument rd = currentSession().get(requirementDocument.class, recordId);
+			if (rd == null) {
+				throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
+						"Requirement document not found");
+			}
+			checkRecordCompany(rd.getUserName(), rd.getProductManager(), company, allUsers);
+			String rdSuit = trimOrEmpty(rd.getProductSuitName());
+			String rdTool = trimOrEmpty(rd.getSecurityTool());
+			if ((!rdSuit.isEmpty() && !"NA".equalsIgnoreCase(rdSuit) && !rdSuit.equalsIgnoreCase(projectSuit))
+					|| (!rdTool.isEmpty() && !"NA".equalsIgnoreCase(rdTool) && !rdTool.equalsIgnoreCase(projectTool))) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+						"recordId does not belong to the specified project");
+			}
+		} else {
+			UnderstandingDoc ud = currentSession().get(UnderstandingDoc.class, recordId);
+			if (ud == null) {
+				throw new MobileApiException(HttpStatus.NOT_FOUND, "document_not_found",
+						"Understanding document not found");
+			}
+			checkRecordCompany(ud.getUsername(), ud.getProductManager(), company, allUsers);
+			String udSuit = trimOrEmpty(ud.getProductSuite());
+			String udTool = trimOrEmpty(ud.getSecurityTool());
+			if ((!udSuit.isEmpty() && !"NA".equalsIgnoreCase(udSuit) && !udSuit.equalsIgnoreCase(projectSuit))
+					|| (!udTool.isEmpty() && !"NA".equalsIgnoreCase(udTool) && !udTool.equalsIgnoreCase(projectTool))) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+						"recordId does not belong to the specified project");
+			}
+		}
+	}
+
+	private static void checkRecordCompany(
+			String submittedBy, String productManager, String company, List<loginmaster> allUsers) {
+		for (String name : new String[] { submittedBy, productManager }) {
+			String trimmed = trimOrEmpty(name);
+			if (trimmed.isEmpty() || "NA".equalsIgnoreCase(trimmed)) continue;
+			boolean matchedSameCompany = false;
+			boolean matchedOtherCompany = false;
+			for (loginmaster emp : allUsers) {
+				if (trimmed.equalsIgnoreCase(trimOrEmpty(emp.getFULL_NAME()))
+						|| trimmed.equalsIgnoreCase(trimOrEmpty(emp.getUSERNAME()))) {
+					if (company.equalsIgnoreCase(trimOrEmpty(emp.getCOMPANY()))) {
+						matchedSameCompany = true;
+					} else {
+						matchedOtherCompany = true;
+					}
+				}
+			}
+			if (!matchedSameCompany && matchedOtherCompany) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						"Document record is outside the authenticated company");
+			}
+		}
+	}
+
+	private static boolean projectBelongsToCompany(
+			ProjectData project, MobileProjectApiState state, String company, List<loginmaster> allUsers) {
+		if (state != null) {
+			return company.equalsIgnoreCase(trimOrEmpty(state.getCompany()));
+		}
+		String submittedBy = trimOrEmpty(project.getSUBMITTEDBY());
+		if (submittedBy.isEmpty() || "NA".equalsIgnoreCase(submittedBy)) {
+			return true;
+		}
+		boolean matchedSame = false;
+		boolean matchedOther = false;
+		for (loginmaster emp : allUsers) {
+			if (submittedBy.equalsIgnoreCase(trimOrEmpty(emp.getFULL_NAME()))
+					|| submittedBy.equalsIgnoreCase(trimOrEmpty(emp.getUSERNAME()))) {
+				if (company.equalsIgnoreCase(trimOrEmpty(emp.getCOMPANY()))) {
+					matchedSame = true;
+				} else {
+					matchedOther = true;
+				}
+			}
+		}
+		return matchedSame || !matchedOther;
+	}
+
+	private static boolean matchesEmployeeName(String name, loginmaster actor, List<loginmaster> companyUsers) {
+		String trimmed = trimOrEmpty(name);
+		if (trimmed.isEmpty() || "NA".equalsIgnoreCase(trimmed)) {
+			return false;
+		}
+		if (!trimmed.equalsIgnoreCase(trimOrEmpty(actor.getFULL_NAME()))) {
+			return false;
+		}
+		int count = 0;
+		for (loginmaster emp : companyUsers) {
+			if (trimmed.equalsIgnoreCase(trimOrEmpty(emp.getFULL_NAME()))) {
+				count++;
+			}
+		}
+		return count == 1;
+	}
+
+	private static ResolvedParticipant resolveOptionalDocumentPerson(
+			String rawId, String rawName, String fieldName, DocumentContextScope ctx, String defaultDisplay) {
+		String idText = trimOrEmpty(rawId);
+		String nameText = trimOrEmpty(rawName);
+		if (!idText.isEmpty()) {
+			return resolveDocumentToken(idText, fieldName, ctx, true);
+		}
+		if (nameText.isEmpty() || "NA".equalsIgnoreCase(nameText)) {
+			return new ResolvedParticipant(null, defaultDisplay);
+		}
+		return resolveDocumentToken(nameText, fieldName, ctx, false);
+	}
+
+	private static ResolvedParticipants resolveOptionalDocumentPersonList(
+			Object rawIdsObj, String rawNames, String fieldName, DocumentContextScope ctx) {
+		List<String> tokens = new ArrayList<>();
+		boolean idsOnly = false;
+		if (rawIdsObj instanceof List<?>) {
+			idsOnly = true;
+			for (Object item : (List<?>) rawIdsObj) {
+				if (item != null && !trimOrEmpty(item.toString()).isEmpty()) {
+					tokens.add(trimOrEmpty(item.toString()));
+				}
+			}
+		} else if (rawIdsObj != null && !trimOrEmpty(rawIdsObj.toString()).isEmpty()) {
+			idsOnly = true;
+			for (String part : rawIdsObj.toString().split(",")) {
+				String t = trimOrEmpty(part);
+				if (!t.isEmpty()) tokens.add(t);
+			}
+		} else if (!trimOrEmpty(rawNames).isEmpty() && !"NA".equalsIgnoreCase(trimOrEmpty(rawNames))) {
+			for (String part : rawNames.split(",")) {
+				String t = trimOrEmpty(part);
+				if (!t.isEmpty() && !"NA".equalsIgnoreCase(t)) tokens.add(t);
+			}
+		}
+		if (tokens.isEmpty()) {
+			return new ResolvedParticipants("NA", List.of());
+		}
+		List<String> names = new ArrayList<>(tokens.size());
+		List<Integer> ids = new ArrayList<>(tokens.size());
+		for (String token : tokens) {
+			ResolvedParticipant rp = resolveDocumentToken(token, fieldName, ctx, idsOnly);
+			names.add(rp.displayName);
+			if (rp.loginId != null) {
+				ids.add(rp.loginId);
+			}
+		}
+		return new ResolvedParticipants(String.join(", ", names), ids);
+	}
+
+	private static ResolvedParticipant resolveDocumentToken(
+			String token, String fieldName, DocumentContextScope ctx, boolean requireNumericId) {
+		if (requireNumericId && !token.matches("\\d+")) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					fieldName + " ID must be a positive integer");
+		}
+		if (token.matches("\\d+")) {
+			int id = Integer.parseInt(token);
+			loginmaster emp = ctx.graph.activeById.get(id);
+			if (emp == null || !ctx.eligibleIds.contains(id)) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						fieldName + " employee ID is outside your authorized scope");
+			}
+			return new ResolvedParticipant(id, nonEmptyOrDefault(emp.getFULL_NAME(), trimOrEmpty(emp.getUSERNAME())));
+		}
+
+		List<loginmaster> companyMatches = new ArrayList<>();
+		boolean matchedOtherCompany = false;
+		for (loginmaster candidate : ctx.allUsers) {
+			if (token.equalsIgnoreCase(trimOrEmpty(candidate.getFULL_NAME()))
+					|| token.equalsIgnoreCase(trimOrEmpty(candidate.getUSERNAME()))) {
+				if (ctx.company.equalsIgnoreCase(trimOrEmpty(candidate.getCOMPANY()))) {
+					if (MobileReportingLine.isActive(candidate)) {
+						companyMatches.add(candidate);
+					}
+				} else {
+					matchedOtherCompany = true;
+				}
+			}
+		}
+		if (companyMatches.isEmpty()) {
+			if (matchedOtherCompany) {
+				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+						fieldName + " is outside the authenticated company scope");
+			}
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					fieldName + " must identify an active employee in scope");
+		}
+		if (companyMatches.size() > 1) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "ambiguous_employee",
+					fieldName + " matches multiple employees; submit an employee ID");
+		}
+		loginmaster match = companyMatches.get(0);
+		if (!ctx.eligibleIds.contains(match.getLOGINID())) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					fieldName + " is outside your authorized scope");
+		}
+		return new ResolvedParticipant(match.getLOGINID(),
+				nonEmptyOrDefault(match.getFULL_NAME(), trimOrEmpty(match.getUSERNAME())));
+	}
+
+	private static String resolveTeamLeadLabel(
+			loginmaster emp, MobileProjectApiState projectState, DirectoryGraph graph) {
+		if (projectState != null && projectState.getTeamLeadLoginId() != null) {
+			loginmaster lead = graph.activeById.get(projectState.getTeamLeadLoginId());
+			if (lead != null && lead.getLOGINID() != emp.getLOGINID()) {
+				return nonEmptyOrDefault(lead.getFULL_NAME(), trimOrEmpty(lead.getUSERNAME()));
+			}
+		}
+		Integer mgrId = graph.managerById.get(emp.getLOGINID());
+		loginmaster mgr = mgrId == null ? null : graph.activeById.get(mgrId);
+		if (mgr != null && "Team Lead".equalsIgnoreCase(trimOrEmpty(mgr.getROLE_TYPE()))) {
+			return nonEmptyOrDefault(mgr.getFULL_NAME(), trimOrEmpty(mgr.getUSERNAME()));
+		}
+		return "";
+	}
+
+	private static String resolveManagerLabel(
+			loginmaster emp, MobileProjectApiState projectState, DirectoryGraph graph) {
+		if (projectState != null) {
+			loginmaster pm = graph.activeById.get(projectState.getProjectManagerLoginId());
+			if (pm != null && pm.getLOGINID() != emp.getLOGINID()) {
+				return nonEmptyOrDefault(pm.getFULL_NAME(), trimOrEmpty(pm.getUSERNAME()));
+			}
+		}
+		Integer mgrId = graph.managerById.get(emp.getLOGINID());
+		loginmaster mgr = mgrId == null ? null : graph.activeById.get(mgrId);
+		return mgr == null ? "" : nonEmptyOrDefault(mgr.getFULL_NAME(), trimOrEmpty(mgr.getUSERNAME()));
+	}
+
+	@SuppressWarnings("unchecked")
+	private Map<Integer, Set<Integer>> loadAssigneesByProject(String company) {
+		List<Object[]> taskRows = currentSession().createQuery(
+				"SELECT t.PROJECT_ID, s.assigneeLoginId FROM DaywiseTask t, MobileTaskApiState s "
+						+ "WHERE t.SR_NO = s.taskSrNo AND t.PROJECT_ID IS NOT NULL "
+						+ "AND LOWER(s.company) = LOWER(:company) AND s.assigneeLoginId IS NOT NULL")
+				.setParameter("company", company)
+				.list();
+		Map<Integer, Set<Integer>> assigneesByProject = new HashMap<>();
+		for (Object[] row : taskRows) {
+			Integer pid = (Integer) row[0];
+			Integer aid = (Integer) row[1];
+			if (pid != null && aid != null) {
+				assigneesByProject.computeIfAbsent(pid, k -> new HashSet<>()).add(aid);
+			}
+		}
+		return assigneesByProject;
+	}
+
+	private static final class DocumentContextScope {
+		final String company;
+		final loginmaster actor;
+		final DirectoryGraph graph;
+		final ProjectData project;
+		final MobileProjectApiState projectState;
+		final String scopeName;
+		final TreeSet<Integer> eligibleIds;
+		final List<loginmaster> allUsers;
+
+		DocumentContextScope(
+				String company,
+				loginmaster actor,
+				DirectoryGraph graph,
+				ProjectData project,
+				MobileProjectApiState projectState,
+				String scopeName,
+				TreeSet<Integer> eligibleIds,
+				List<loginmaster> allUsers) {
+			this.company = company;
+			this.actor = actor;
+			this.graph = graph;
+			this.project = project;
+			this.projectState = projectState;
+			this.scopeName = scopeName;
+			this.eligibleIds = eligibleIds;
+			this.allUsers = allUsers;
+		}
+	}
+
+	private static final class ResolvedParticipant {
+		final Integer loginId;
+		final String displayName;
+
+		ResolvedParticipant(Integer loginId, String displayName) {
+			this.loginId = loginId;
+			this.displayName = displayName;
+		}
+	}
+
+	private static final class ResolvedParticipants {
+		final String formattedNames;
+		final List<Integer> ids;
+
+		ResolvedParticipants(String formattedNames, List<Integer> ids) {
+			this.formattedNames = formattedNames;
+			this.ids = ids;
+		}
+	}
+
 	@SuppressWarnings("unchecked")
 	private KickoffScope resolveKickoffScope(MobileUserClaims user) {
 		if (user == null || trimOrEmpty(user.getCompany()).isEmpty()) {
@@ -900,20 +1569,7 @@ public class MobileDocumentService {
 				MobileProjectApiState.class)
 				.setParameter("company", company)
 				.list();
-		List<Object[]> taskRows = currentSession().createQuery(
-				"SELECT t.PROJECT_ID, s.assigneeLoginId FROM DaywiseTask t, MobileTaskApiState s "
-						+ "WHERE t.SR_NO = s.taskSrNo AND t.PROJECT_ID IS NOT NULL "
-						+ "AND LOWER(s.company) = LOWER(:company) AND s.assigneeLoginId IS NOT NULL")
-				.setParameter("company", company)
-				.list();
-		Map<Integer, Set<Integer>> assigneesByProject = new HashMap<>();
-		for (Object[] row : taskRows) {
-			Integer projectId = (Integer) row[0];
-			Integer assigneeId = (Integer) row[1];
-			if (projectId != null && assigneeId != null) {
-				assigneesByProject.computeIfAbsent(projectId, k -> new HashSet<>()).add(assigneeId);
-			}
-		}
+		Map<Integer, Set<Integer>> assigneesByProject = loadAssigneesByProject(company);
 		ScopeResult scopeResult = hierarchyResolver.resolveDirectoryScope(
 				activeActor, graph, projects, assigneesByProject);
 		return new KickoffScope(company, activeActor, graph, scopeResult, allUsers);
@@ -943,28 +1599,39 @@ public class MobileDocumentService {
 			return new KickoffScope("", null, null, null, List.of());
 		}
 
-		String resolveAndAuthorizeParticipant(String rawValue, String fieldName) {
+		ResolvedParticipants resolveAndAuthorizeParticipantList(
+				String rawValue, String fieldName, boolean allowList) {
 			String value = trimOrEmpty(rawValue);
 			if (value.isEmpty() || "NA".equalsIgnoreCase(value) || activeActor == null) {
-				return value;
+				return new ResolvedParticipants(value, List.of());
 			}
-			// Support comma-separated list for personInMeeting
-			if ("personInMeeting".equals(fieldName) && value.contains(",")) {
+			if (allowList && value.contains(",")) {
 				String[] parts = value.split(",");
 				List<String> resolvedNames = new ArrayList<>(parts.length);
+				List<Integer> resolvedIds = new ArrayList<>(parts.length);
 				for (String part : parts) {
-					String single = resolveSingleParticipant(part, fieldName);
-					if (!single.isEmpty()) resolvedNames.add(single);
+					ResolvedParticipant single = resolveSingleParticipant(part, fieldName);
+					if (!single.displayName.isEmpty() && !"NA".equalsIgnoreCase(single.displayName)) {
+						resolvedNames.add(single.displayName);
+						if (single.loginId != null) {
+							resolvedIds.add(single.loginId);
+						}
+					}
 				}
-				return resolvedNames.isEmpty() ? "NA" : String.join(", ", resolvedNames);
+				return new ResolvedParticipants(
+						resolvedNames.isEmpty() ? "NA" : String.join(", ", resolvedNames),
+						resolvedIds);
 			}
-			return resolveSingleParticipant(value, fieldName);
+			ResolvedParticipant single = resolveSingleParticipant(value, fieldName);
+			return new ResolvedParticipants(
+					single.displayName,
+					single.loginId == null ? List.of() : List.of(single.loginId));
 		}
 
-		private String resolveSingleParticipant(String rawValue, String fieldName) {
+		private ResolvedParticipant resolveSingleParticipant(String rawValue, String fieldName) {
 			String value = trimOrEmpty(rawValue);
 			if (value.isEmpty() || "NA".equalsIgnoreCase(value)) {
-				return value;
+				return new ResolvedParticipant(null, value);
 			}
 			Set<Integer> allowedIds = new LinkedHashSet<>(scopeResult.memberIds);
 			allowedIds.addAll(scopeResult.contextualAncestorIds);
@@ -976,7 +1643,7 @@ public class MobileDocumentService {
 					throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 							fieldName + " employee ID is outside your authorized scope");
 				}
-				return nonEmptyOrDefault(emp.getFULL_NAME(), trimOrEmpty(emp.getUSERNAME()));
+				return new ResolvedParticipant(id, nonEmptyOrDefault(emp.getFULL_NAME(), trimOrEmpty(emp.getUSERNAME())));
 			}
 
 			List<loginmaster> companyMatches = new ArrayList<>();
@@ -998,12 +1665,17 @@ public class MobileDocumentService {
 					throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 							fieldName + " is outside the authenticated company scope");
 				}
-				return value;
+				return new ResolvedParticipant(null, value);
 			}
-			for (loginmaster match : companyMatches) {
-				if (allowedIds.contains(match.getLOGINID())) {
-					return nonEmptyOrDefault(match.getFULL_NAME(), trimOrEmpty(match.getUSERNAME()));
-				}
+			if (companyMatches.size() > 1) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "ambiguous_employee",
+						fieldName + " matches multiple employees; submit an employee ID");
+			}
+			loginmaster match = companyMatches.get(0);
+			if (allowedIds.contains(match.getLOGINID())) {
+				return new ResolvedParticipant(
+						match.getLOGINID(),
+						nonEmptyOrDefault(match.getFULL_NAME(), trimOrEmpty(match.getUSERNAME())));
 			}
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
 					fieldName + " is outside your authorized team scope");

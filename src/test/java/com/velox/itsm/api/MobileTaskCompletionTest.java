@@ -405,6 +405,52 @@ class MobileTaskCompletionTest {
 		Map<String, Object> rerun = reconciliation.reconcileOpenTasks("Alpha", false, List.of(22), List.of(20, 21, 22));
 		assertEquals(0, rerun.get("enrolledCount"));
 		assertEquals(1, rerun.get("alreadyEnrolledCount"));
+
+		// Verify reconciliation also preserves MD-stage overdue escalations (matching live MD scheduler)
+		inTransaction(() -> {
+			SessionFactory sf = sessions;
+			DaywiseTask mdEscTask = new DaywiseTask();
+			mdEscTask.setSR_NO(23);
+			mdEscTask.setTask_ID("REC-23");
+			mdEscTask.setPROJECT_ID(projectId);
+			mdEscTask.setSTATUS("Pending");
+			mdEscTask.setDEVELOPER_NAME("Developer");
+			mdEscTask.setTEAM_LEADER("Lead");
+			mdEscTask.setASSIGNBY("Manager");
+			sf.getCurrentSession().save(mdEscTask);
+
+			MobileTaskApiState state = new MobileTaskApiState();
+			state.setTaskSrNo(23);
+			state.setCompany("Alpha");
+			state.setActorLoginId(3);
+			state.setAssigneeLoginId(1);
+			state.setRevision(1L);
+			state.setCreatedAt(java.time.LocalDateTime.now());
+			state.setUpdatedAt(java.time.LocalDateTime.now());
+			sf.getCurrentSession().save(state);
+
+			com.velox.itsm.model.TaskOverdueDelivery mdDelivery = new com.velox.itsm.model.TaskOverdueDelivery();
+			mdDelivery.setEventKey("md-esc-rec-23");
+			mdDelivery.setCompany("Alpha");
+			mdDelivery.setTaskSrNo(23);
+			mdDelivery.setTaskKey("REC-23");
+			mdDelivery.setDueAt(java.time.LocalDateTime.now().minusDays(3));
+			mdDelivery.setDeadlineKey("dl-23");
+			mdDelivery.setStage("MD");
+			mdDelivery.setRecipientKey("5");
+			mdDelivery.setChannel("IN_APP");
+			mdDelivery.setDeliveryStatus("DELIVERED");
+			mdDelivery.setAttempts(1);
+			mdDelivery.setCreatedAt(java.time.LocalDateTime.now());
+			mdDelivery.setUpdatedAt(java.time.LocalDateTime.now());
+			sf.getCurrentSession().save(mdDelivery);
+			return null;
+		});
+		Map<String, Object> mdReconcile = reconciliation.reconcileOpenTasks("Alpha", false, List.of(), List.of(23));
+		assertEquals(List.of(23), mdReconcile.get("enrolledTaskIds"));
+		String mdEscAt = jdbc.queryForObject(
+				"SELECT admin_escalated_at FROM mobile_task_completion WHERE task_id = 23", String.class);
+		assertTrue(mdEscAt != null && !mdEscAt.isBlank());
 	}
 
 	@Test

@@ -67,6 +67,9 @@ public class MobileTaskController {
 			@RequestParam(value = "scope", required = false) String scope,
 			@RequestParam(value = "after", required = false) String after,
 			@RequestParam(value = "taskId", required = false) Integer taskId,
+			@RequestParam(value = "customer", required = false) String customer,
+			@RequestParam(value = "productSuit", required = false) String productSuit,
+			@RequestParam(value = "productTool", required = false) String productTool,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		if (scope == null && after == null && taskId == null) {

@@ -249,6 +249,77 @@ class MobileProjectHierarchyAndStaffingTest {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"teamLeadId\":\"42\",\"revision\":2}"))
 						.andExpect(status().isForbidden());
+
+				// Two distinct writes against revision 2: first succeeds (2 -> 3), second against revision 2 fails (409)
+				mockMvc.perform(patch("/api/mobile/projects/" + projectId + "/staffing")
+						.header("Authorization", mdToken)
+						.header("Idempotency-Key", "staff-concurrent-a")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"teamLeadId\":\"42\",\"revision\":2}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.staffing.revision").value(3));
+
+				mockMvc.perform(patch("/api/mobile/projects/" + projectId + "/staffing")
+						.header("Authorization", pmMktToken)
+						.header("Idempotency-Key", "staff-concurrent-b")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"teamLeadId\":\"21\",\"revision\":2}"))
+						.andExpect(status().isConflict());
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+	}
+
+	@Test
+	void projectDetailHandlesNullableProjectManagerAndRosterSearchFiltersAcrossPages() throws Exception {
+		String mdToken = token("md1", "Aarav MD", "MD", "Alpha");
+		// Inactive PM (999) results in projectManager: null on GET /projects/{id}
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, DEPARTMENT, REPORTING_TO_MANAGER) "
+				+ "VALUES (999,'Alpha','pm_inactive','Inactive PM','false','Project Manager','PM','Marketing','1')");
+
+		transactions.execute(status -> {
+			Session s = sessions.getCurrentSession();
+			ProjectData pd = new ProjectData();
+			pd.setSR_NO(88);
+			pd.setTask_ID("Acme-88");
+			pd.setPROJECTNAME("Unassigned PM Project");
+			pd.setCUSTOMERNAME("Acme");
+			pd.setFUNCTION_NAME("Marketing");
+			pd.setPRODUCTSUIT("Suite");
+			pd.setPRODUCTTOOL("Campaign");
+			pd.setSUBMITTEDBY("Aarav MD");
+			s.save(pd);
+
+			MobileProjectApiState ps = new MobileProjectApiState();
+			ps.setProjectSrNo(88);
+			ps.setCompany("Alpha");
+			ps.setActorLoginId(1);
+			ps.setProjectManagerLoginId(999);
+			ps.setTeamLeadLoginId(21);
+			ps.setRevision(4L);
+			ps.setCreatedAt(LocalDateTime.now());
+			ps.setUpdatedAt(LocalDateTime.now());
+			s.save(ps);
+			return null;
+		});
+
+		transactions.execute(status -> {
+			try {
+				mockMvc.perform(get("/api/mobile/projects/88")
+						.header("Authorization", mdToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.data.staffing.projectManager").value((Object) null))
+						.andExpect(jsonPath("$.data.staffing.teamLead.id").value(21))
+						.andExpect(jsonPath("$.data.staffing.revision").value(4));
+
+				mockMvc.perform(get("/api/mobile/projects/88/team")
+						.param("q", "Ravi")
+						.header("Authorization", mdToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.total").value(1))
+						.andExpect(jsonPath("$.items[0].id").value(42));
 			} catch (Exception ex) {
 				throw new RuntimeException(ex);
 			}

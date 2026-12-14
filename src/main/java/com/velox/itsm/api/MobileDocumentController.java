@@ -166,6 +166,18 @@ public class MobileDocumentController {
 		return noStore(documentService.listKickoffs(status, user));
 	}
 
+	@GetMapping("/people-options")
+	public ResponseEntity<Map<String, Object>> documentPeopleOptions(
+			@RequestParam(value = "projectId", required = false) Integer projectId,
+			@RequestParam(value = "purpose", required = false) String purpose,
+			@RequestParam(value = "recordId", required = false) Integer recordId,
+			@RequestParam(value = "q", required = false) String q,
+			@RequestParam(value = "after", required = false) String after,
+			HttpServletRequest request) {
+		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
+		return noStore(documentService.getDocumentPeopleOptions(user, projectId, purpose, recordId, q, after));
+	}
+
 	@GetMapping("/kickoffs/people-options")
 	public ResponseEntity<Map<String, Object>> kickoffPeopleOptions(
 			@RequestParam(value = "q", required = false) String q,

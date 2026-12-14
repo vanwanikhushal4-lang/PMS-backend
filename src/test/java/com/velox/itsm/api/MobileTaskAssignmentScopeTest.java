@@ -336,6 +336,151 @@ class MobileTaskAssignmentScopeTest {
 		});
 	}
 
+	@Test
+	@SuppressWarnings("unchecked")
+	void standaloneAssignOptionsEnforceScopePaginationReassignmentAndMdOnlyCompanyAccess() throws Exception {
+		// Add an Admin in Alpha (not MD) and a second employee with duplicate display name in Sales
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, DEPARTMENT, REPORTING_TO_MANAGER) VALUES"
+				+ " (5,'Alpha','admin_alpha','Alpha Admin','true','Admin','Admin','IT',NULL),"
+				+ " (62,'Alpha','dev_sales_dup','Ravi Shah','true','User','Sales Rep','Sales','60')");
+
+		String mdToken = token("md1", "Aarav MD", "MD", "Alpha", "Executive");
+		String adminToken = token("admin_alpha", "Alpha Admin", "Admin", "Alpha", "IT");
+		String pmMktToken = token("pm_mkt", "Aarohi Patel", "Project Manager", "Alpha", "Marketing");
+		String leadMktToken = token("lead_mkt", "Sana Roy", "Team Lead", "Alpha", "Marketing");
+
+		transactions.execute(status -> {
+			try {
+				// Unsupported scope is rejected (400)
+				mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "company")
+						.header("Authorization", mdToken))
+						.andExpect(status().isBadRequest());
+
+				// Combining scope=team with projectId is rejected (400)
+				mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.param("projectId", "84")
+						.header("Authorization", mdToken))
+						.andExpect(status().isBadRequest());
+
+				// MD receives scope=company and can see Sales & Marketing employees
+				mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.param("q", "Ravi")
+						.header("Authorization", mdToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("company"))
+						.andExpect(jsonPath("$.items.length()").value(2))
+						.andExpect(jsonPath("$.items[0].id").value(42))
+						.andExpect(jsonPath("$.items[0].department").value("Marketing"))
+						.andExpect(jsonPath("$.items[1].id").value(62))
+						.andExpect(jsonPath("$.items[1].department").value("Sales"));
+
+				// Admin does NOT receive company-wide scope on standalone assign-options or standalone createTask
+				mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.param("q", "Meera")
+						.header("Authorization", adminToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("team"))
+						.andExpect(jsonPath("$.items.length()").value(0));
+
+				mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", adminToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"customer\":\"Acme\",\"productSuit\":\"Suite\",\"productTool\":\"Tool\",\"assigneeId\":\"61\",\"module\":\"Admin cross-team\"}"))
+						.andExpect(status().isForbidden());
+
+				// PM receives managed scope; Team Lead receives team scope (excludes Sales)
+				mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.param("q", "Meera")
+						.header("Authorization", pmMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("managed"))
+						.andExpect(jsonPath("$.items.length()").value(0));
+
+				mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.param("q", "Ravi")
+						.header("Authorization", leadMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("team"))
+						.andExpect(jsonPath("$.items.length()").value(1))
+						.andExpect(jsonPath("$.items[0].id").value(42));
+
+				// Create standalone task as leadMkt and verify scope=team reassignment echoes taskId + revision
+				String standaloneBody = mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", leadMktToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"customer\":\"Acme\",\"productSuit\":\"Suite\",\"productTool\":\"Tool\",\"assigneeId\":\"42\",\"module\":\"Standalone item\"}"))
+						.andExpect(status().isCreated())
+						.andExpect(jsonPath("$.assigneeId").value(42))
+						.andReturn().getResponse().getContentAsString();
+				int standaloneTaskId = ((Number) objectMapper.readValue(standaloneBody, Map.class).get("id")).intValue();
+
+				mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.param("taskId", String.valueOf(standaloneTaskId))
+						.header("Authorization", leadMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("team"))
+						.andExpect(jsonPath("$.taskId").value(standaloneTaskId))
+						.andExpect(jsonPath("$.revision").value("1"));
+
+				// Reject standalone task with ambiguous display name instead of assigneeId
+				mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", mdToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"customer\":\"Acme\",\"productSuit\":\"Suite\",\"productTool\":\"Tool\",\"assignedTo\":\"Ravi Shah\",\"module\":\"Ambiguous name\"}"))
+						.andExpect(status().isBadRequest());
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+
+		// Verify cursor pagination & query binding on scope=team
+		for (int id = 200; id < 235; id++) {
+			jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, DEPARTMENT, REPORTING_TO_MANAGER) "
+					+ "VALUES (?, 'Alpha', ?, ?, 'true', 'Developer', 'Analyst', 'Marketing', '21')",
+					id, "mkt_" + id, "Mkt Analyst " + id);
+		}
+		transactions.execute(status -> {
+			try {
+				String page1Body = mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.header("Authorization", leadMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.items.length()").value(30))
+						.andReturn().getResponse().getContentAsString();
+				String cursor = (String) objectMapper.readValue(page1Body, Map.class).get("nextCursor");
+				assertNotNull(cursor);
+
+				String page2Body = mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.param("after", cursor)
+						.header("Authorization", leadMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.items.length()").value(8))
+						.andReturn().getResponse().getContentAsString();
+				assertNull(objectMapper.readValue(page2Body, Map.class).get("nextCursor"));
+
+				mockMvc.perform(get("/api/mobile/tasks/assign-options")
+						.param("scope", "team")
+						.param("q", "Ravi")
+						.param("after", cursor)
+						.header("Authorization", leadMktToken))
+						.andExpect(status().isBadRequest())
+						.andExpect(jsonPath("$.error").value("invalid_cursor"));
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+	}
+
 	private String token(String username, String fullname, String role, String company, String dept) {
 		return "Bearer " + jwtService.generateToken(new MobileUserClaims(
 				username, fullname, role, company, "alpha", role, "HQ", dept, dept,

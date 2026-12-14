@@ -85,12 +85,13 @@ public class MobileProjectController {
 	@GetMapping("/{id}/team")
 	public ResponseEntity<Map<String, Object>> projectTeam(
 			@PathVariable("id") int projectId,
+			@RequestParam(value = "q", required = false) String q,
 			@RequestParam(value = "after", required = false) String after,
 			HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
-				.body(pmsService.getProjectTeam(projectId, after, user));
+				.body(pmsService.getProjectTeam(projectId, after, q, user));
 	}
 
 	@GetMapping("/staffing-options")

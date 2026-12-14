@@ -180,6 +180,11 @@ public class MobileUserService {
 
 	@Transactional(readOnly = true)
 	public Map<String, Object> getMyTeam(MobileUserClaims actor, String afterCursor) {
+		return getMyTeam(actor, afterCursor, null);
+	}
+
+	@Transactional(readOnly = true)
+	public Map<String, Object> getMyTeam(MobileUserClaims actor, String afterCursor, String q) {
 		loginmaster actorAccount = findCurrentManager(actor);
 		String company = trimOrEmpty(actorAccount.getCOMPANY());
 
@@ -192,14 +197,16 @@ public class MobileUserService {
 		ScopeResult scope = hierarchyResolver.resolveDirectoryScope(
 				actorAccount, graph, loadCompanyProjects(company), loadProjectAssigneesByProject(company));
 
-		CursorBinding binding = CursorBinding.forDirectory(company, actorAccount.getLOGINID(), scope.scope);
+		String queryFilter = trimOrEmpty(q);
+		CursorBinding binding = CursorBinding.forDirectory(company, actorAccount.getLOGINID(), scope.scope, queryFilter);
 		Integer afterId = opaqueCursor.decode(afterCursor, binding);
 		HierarchyPage page = hierarchyResolver.paginateHierarchy(
 				scope,
 				graph,
 				afterId,
 				MobileHierarchyResolver.DEFAULT_PAGE_SIZE,
-				MobileHierarchyResolver.MAX_ANCESTORS);
+				MobileHierarchyResolver.MAX_ANCESTORS,
+				queryFilter);
 
 		Map<String, Object> response = new LinkedHashMap<>();
 		response.put("scope", page.scope);

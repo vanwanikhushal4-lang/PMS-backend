@@ -37,8 +37,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.velox.itsm.model.DaywiseTask;
 import com.velox.itsm.model.MobileProjectApiState;
 import com.velox.itsm.model.MobileTaskApiState;
+import com.velox.itsm.model.ProjectData;
 import com.velox.itsm.model.ProjectKickOfMeeting;
+import com.velox.itsm.model.UnderstandingDoc;
 import com.velox.itsm.model.loginmaster;
+import com.velox.itsm.model.requirementDocument;
 
 class MobileUserTeamDirectoryTest {
 
@@ -63,7 +66,8 @@ class MobileUserTeamDirectoryTest {
 		builder.setProperty("hibernate.dialect", "org.hibernate.dialect.H2Dialect");
 		builder.setProperty("hibernate.hbm2ddl.auto", "create-drop");
 		builder.addAnnotatedClasses(loginmaster.class, MobileProjectApiState.class,
-				MobileTaskApiState.class, DaywiseTask.class, ProjectKickOfMeeting.class);
+				MobileTaskApiState.class, DaywiseTask.class, ProjectKickOfMeeting.class,
+				ProjectData.class, requirementDocument.class, UnderstandingDoc.class);
 		sessions = builder.buildSessionFactory();
 		HibernateTransactionManager txManager = new HibernateTransactionManager(sessions);
 		txManager.afterPropertiesSet();
@@ -73,7 +77,7 @@ class MobileUserTeamDirectoryTest {
 		MobileHierarchyResolver hierarchyResolver = new MobileHierarchyResolver();
 		MobileOpaqueCursor opaqueCursor = new MobileOpaqueCursor(TEST_SECRET);
 		userService = new MobileUserService(sessions, hierarchyResolver, opaqueCursor);
-		documentService = new MobileDocumentService(sessions, "target/test-uploads", hierarchyResolver);
+		documentService = new MobileDocumentService(sessions, "target/test-uploads", hierarchyResolver, opaqueCursor);
 		jwtService = new JwtService(TEST_SECRET, 60_000L);
 
 		mockMvc = MockMvcBuilders.standaloneSetup(
@@ -95,6 +99,28 @@ class MobileUserTeamDirectoryTest {
 
 		transactions.execute(status -> {
 			Session s = sessions.getCurrentSession();
+			ProjectData pd84 = new ProjectData();
+			pd84.setSR_NO(84);
+			pd84.setTask_ID("Acme-84");
+			pd84.setPROJECTNAME("Marketing Launch");
+			pd84.setCUSTOMERNAME("Acme");
+			pd84.setFUNCTION_NAME("Marketing");
+			pd84.setPRODUCTSUIT("Suite");
+			pd84.setPRODUCTTOOL("Campaign");
+			pd84.setSUBMITTEDBY("Aarohi Patel");
+			s.save(pd84);
+
+			ProjectData pd85 = new ProjectData();
+			pd85.setSR_NO(85);
+			pd85.setTask_ID("Acme-85");
+			pd85.setPROJECTNAME("Sales Push");
+			pd85.setCUSTOMERNAME("Acme");
+			pd85.setFUNCTION_NAME("Sales");
+			pd85.setPRODUCTSUIT("Suite");
+			pd85.setPRODUCTTOOL("CRM");
+			pd85.setSUBMITTEDBY("Aarav MD");
+			s.save(pd85);
+
 			MobileProjectApiState project = new MobileProjectApiState();
 			project.setProjectSrNo(84);
 			project.setCompany("Alpha");
@@ -104,6 +130,16 @@ class MobileUserTeamDirectoryTest {
 			project.setCreatedAt(LocalDateTime.now());
 			project.setUpdatedAt(LocalDateTime.now());
 			s.save(project);
+
+			MobileProjectApiState project85 = new MobileProjectApiState();
+			project85.setProjectSrNo(85);
+			project85.setCompany("Alpha");
+			project85.setProjectManagerLoginId(1);
+			project85.setTeamLeadLoginId(60);
+			project85.setRevision(1L);
+			project85.setCreatedAt(LocalDateTime.now());
+			project85.setUpdatedAt(LocalDateTime.now());
+			s.save(project85);
 			return null;
 		});
 	}
@@ -291,13 +327,27 @@ class MobileUserTeamDirectoryTest {
 						.content("{\"date\":\"2026-12-20\",\"poNumber\":\"PO-1\",\"typesMeeting\":\"Online\",\"salesManager\":\"Beta MD\"}"))
 						.andExpect(status().isForbidden());
 
-				// Scheduling with in-scope teammate succeeds and is hidden from unrelated team
+				// Scheduling with in-scope teammate succeeds, echoes participantIds, and is hidden from unrelated team
 				mockMvc.perform(post("/api/mobile/documents/kickoffs")
 						.header("Authorization", leadMktToken)
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"date\":\"2026-12-20\",\"poNumber\":\"PO-1\",\"typesMeeting\":\"Online\",\"personInMeeting\":\"42\"}"))
 						.andExpect(status().isCreated())
-						.andExpect(jsonPath("$.participants").value("Ravi Shah"));
+						.andExpect(jsonPath("$.participants").value("Ravi Shah"))
+						.andExpect(jsonPath("$.participantIds[0]").value(42));
+
+				// Plain User without PMS permission cannot schedule or list kickoff people-options (403)
+				String plainUserToken = "Bearer " + jwtService.generateToken(new MobileUserClaims(
+						"dev_mkt2", "Neha Verma", "User", "Alpha", "alpha", "User", "HQ", "Eng", "Eng",
+						Arrays.asList("Home")));
+				mockMvc.perform(get("/api/mobile/documents/kickoffs/people-options")
+						.header("Authorization", plainUserToken))
+						.andExpect(status().isForbidden());
+				mockMvc.perform(post("/api/mobile/documents/kickoffs")
+						.header("Authorization", plainUserToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"date\":\"2026-12-20\",\"poNumber\":\"PO-1\",\"typesMeeting\":\"Online\",\"personInMeeting\":\"42\"}"))
+						.andExpect(status().isForbidden());
 
 				mockMvc.perform(get("/api/mobile/documents/kickoffs")
 						.header("Authorization", leadMktToken))
@@ -308,6 +358,202 @@ class MobileUserTeamDirectoryTest {
 						.header("Authorization", leadSalesToken))
 						.andExpect(status().isOk())
 						.andExpect(jsonPath("$.length()").value(0));
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void documentPeopleOptionsAndAuthoringEnforceProjectScopeRecordMatchAndRoleAccess() throws Exception {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, DEPARTMENT, REPORTING_TO_MANAGER) VALUES"
+				+ " (5,'Alpha','admin_alpha','Alpha Admin','true','Admin','Admin','IT',NULL),"
+				+ " (44,'Alpha','dev_mkt_dup','Ravi Shah','true','Developer','QA Analyst','Marketing','21')");
+
+		transactions.execute(status -> {
+			Session s = sessions.getCurrentSession();
+			requirementDocument rd84 = new requirementDocument();
+			rd84.setSR_NO(10);
+			rd84.setRd_id("RD-10");
+			rd84.setPOnumber("PO-84");
+			rd84.setProductSuitName("Suite");
+			rd84.setSecurityTool("Campaign");
+			rd84.setUserName("Aarohi Patel");
+			s.save(rd84);
+
+			requirementDocument rd85 = new requirementDocument();
+			rd85.setSR_NO(11);
+			rd85.setRd_id("RD-11");
+			rd85.setPOnumber("PO-85");
+			rd85.setProductSuitName("Suite");
+			rd85.setSecurityTool("CRM");
+			rd85.setUserName("Aarav MD");
+			s.save(rd85);
+			return null;
+		});
+
+		String mdToken = token("md1", "Aarav MD", "MD", "Alpha");
+		String adminToken = token("admin_alpha", "Alpha Admin", "Admin", "Alpha");
+		String pmToken = token("pm1", "Aarohi Patel", "Project Manager", "Alpha");
+		String leadMktToken = token("lead_mkt", "Sana Roy", "Team Lead", "Alpha");
+		String leadSalesToken = token("lead_sales", "Karan Sales", "Team Lead", "Alpha");
+		String empMktToken = token("dev_mkt1", "Ravi Shah", "Developer", "Alpha");
+		String betaMdToken = token("md_beta", "Beta MD", "MD", "Beta");
+
+		transactions.execute(status -> {
+			try {
+				// Requirement & Understanding people-options echo projectId, purpose, optional recordId and distinguish duplicate names by id/role
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "requirement")
+						.param("recordId", "10")
+						.param("q", "Ravi")
+						.header("Authorization", pmToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("project"))
+						.andExpect(jsonPath("$.projectId").value(84))
+						.andExpect(jsonPath("$.purpose").value("requirement"))
+						.andExpect(jsonPath("$.recordId").value(10))
+						.andExpect(jsonPath("$.items.length()").value(2))
+						.andExpect(jsonPath("$.items[0].id").value(42))
+						.andExpect(jsonPath("$.items[0].role").value("Analyst"))
+						.andExpect(jsonPath("$.items[1].id").value(44))
+						.andExpect(jsonPath("$.items[1].role").value("QA Analyst"));
+
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "understanding")
+						.header("Authorization", leadMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("project"))
+						.andExpect(jsonPath("$.projectId").value(84))
+						.andExpect(jsonPath("$.purpose").value("understanding"))
+						.andExpect(jsonPath("$.recordId").doesNotExist());
+
+				// Admin receives project scope (never company) and MD succeeds
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "requirement")
+						.header("Authorization", adminToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("project"));
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "requirement")
+						.header("Authorization", mdToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.scope").value("project"));
+
+				// Wrong purpose (400), mismatched recordId (400), missing recordId (404)
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "kickoff")
+						.header("Authorization", pmToken))
+						.andExpect(status().isBadRequest());
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "requirement")
+						.param("recordId", "11")
+						.header("Authorization", pmToken))
+						.andExpect(status().isBadRequest());
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "requirement")
+						.param("recordId", "999")
+						.header("Authorization", pmToken))
+						.andExpect(status().isNotFound());
+
+				// Plain employee, outsider Sales Lead, and cross-company MD are forbidden (403)
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "requirement")
+						.header("Authorization", empMktToken))
+						.andExpect(status().isForbidden());
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "requirement")
+						.header("Authorization", leadSalesToken))
+						.andExpect(status().isForbidden());
+				mockMvc.perform(get("/api/mobile/documents/people-options")
+						.param("projectId", "84")
+						.param("purpose", "requirement")
+						.header("Authorization", betaMdToken))
+						.andExpect(status().isForbidden());
+
+				// Document authoring writes validate role, project access, out-of-scope IDs, and duplicate names
+				mockMvc.perform(post("/api/mobile/documents/requirements")
+						.header("Authorization", empMktToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectId\":84,\"poNumber\":\"PO-1\",\"productSuit\":\"Suite\",\"securityTool\":\"Campaign\"}"))
+						.andExpect(status().isForbidden());
+
+				mockMvc.perform(post("/api/mobile/documents/requirements")
+						.header("Authorization", leadMktToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectId\":84,\"poNumber\":\"PO-1\",\"productSuit\":\"Suite\",\"securityTool\":\"Campaign\",\"productManagerId\":\"61\"}"))
+						.andExpect(status().isForbidden());
+
+				mockMvc.perform(post("/api/mobile/documents/understandings")
+						.header("Authorization", leadMktToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectId\":84,\"poNumber\":\"PO-1\",\"productSuite\":\"Suite\",\"securityTool\":\"Campaign\",\"developers\":\"Ravi Shah\"}"))
+						.andExpect(status().isBadRequest());
+
+				mockMvc.perform(post("/api/mobile/documents/understandings")
+						.header("Authorization", leadMktToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectId\":84,\"poNumber\":\"PO-1\",\"productSuite\":\"Suite\",\"securityTool\":\"Campaign\",\"productManagerId\":\"17\",\"teamLeadId\":\"21\",\"developerIds\":[\"44\"]}"))
+						.andExpect(status().isCreated())
+						.andExpect(jsonPath("$.data.projectId").value(84))
+						.andExpect(jsonPath("$.data.productManagerId").value(17))
+						.andExpect(jsonPath("$.data.teamLeadId").value(21))
+						.andExpect(jsonPath("$.data.developerIds[0]").value(44))
+						.andExpect(jsonPath("$.data.developers").value("Ravi Shah"));
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void rosterSearchFiltersAuthorizedScopeAcrossPagesAndBindsCursor() throws Exception {
+		String leadToken = token("lead_mkt", "Sana Roy", "Team Lead", "Alpha");
+		for (int id = 200; id < 235; id++) {
+			jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, DEPARTMENT, REPORTING_TO_MANAGER) "
+					+ "VALUES (?, 'Alpha', ?, ?, 'true', 'User', 'Analyst', 'Marketing', '21')",
+					id, "mkt_" + id, "Searchable Member " + id);
+		}
+		transactions.execute(status -> {
+			try {
+				String page1Body = mockMvc.perform(get("/api/mobile/users/me/team")
+						.param("q", "Searchable")
+						.header("Authorization", leadToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.total").value(35))
+						.andExpect(jsonPath("$.items.length()").value(30))
+						.andReturn().getResponse().getContentAsString();
+				String cursor = (String) objectMapper.readValue(page1Body, Map.class).get("nextCursor");
+				assertNotNull(cursor);
+
+				mockMvc.perform(get("/api/mobile/users/me/team")
+						.param("q", "Searchable")
+						.param("after", cursor)
+						.header("Authorization", leadToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.total").value(35))
+						.andExpect(jsonPath("$.items.length()").value(5))
+						.andExpect(jsonPath("$.nextCursor").doesNotExist());
+
+				mockMvc.perform(get("/api/mobile/users/me/team")
+						.param("q", "Different")
+						.param("after", cursor)
+						.header("Authorization", leadToken))
+						.andExpect(status().isBadRequest())
+						.andExpect(jsonPath("$.error").value("invalid_cursor"));
 			} catch (Exception ex) {
 				throw new RuntimeException(ex);
 			}

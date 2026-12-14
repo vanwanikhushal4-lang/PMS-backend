@@ -280,7 +280,7 @@ public class MobileTaskCompletionReconciliationService {
 	private static String findAdminEscalationTimestamp(Session session, String company, int taskId) {
 		List<TaskOverdueDelivery> rows = session.createQuery(
 				"FROM TaskOverdueDelivery WHERE company = :company AND taskSrNo = :taskId"
-						+ " AND stage = 'ADMIN' AND deliveryStatus = 'DELIVERED'"
+						+ " AND stage IN ('MD', 'ADMIN') AND deliveryStatus = 'DELIVERED'"
 						+ " ORDER BY createdAt ASC",
 				TaskOverdueDelivery.class)
 				.setParameter("company", company)

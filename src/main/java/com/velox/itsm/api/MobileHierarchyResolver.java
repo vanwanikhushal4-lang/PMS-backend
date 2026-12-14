@@ -350,10 +350,26 @@ public class MobileHierarchyResolver {
 			Integer afterId,
 			int requestedPageSize,
 			int requestedMaxAncestors) {
+		return paginateHierarchy(scope, graph, afterId, requestedPageSize, requestedMaxAncestors, null);
+	}
+
+	public HierarchyPage paginateHierarchy(
+			ScopeResult scope,
+			DirectoryGraph graph,
+			Integer afterId,
+			int requestedPageSize,
+			int requestedMaxAncestors,
+			String queryFilter) {
 		int pageSize = Math.max(1, Math.min(requestedPageSize, DEFAULT_PAGE_SIZE));
 		int maxAncestors = Math.max(0, Math.min(requestedMaxAncestors, MAX_ANCESTORS));
+		String lowerQuery = trim(queryFilter).toLowerCase(Locale.ROOT);
 
-		List<Integer> allVisible = new ArrayList<>(scope.memberIds);
+		List<Integer> allVisible = new ArrayList<>(scope.memberIds.size());
+		for (Integer id : scope.memberIds) {
+			if (lowerQuery.isEmpty() || matchesNodeQuery(graph.activeById.get(id), lowerQuery)) {
+				allVisible.add(id);
+			}
+		}
 		Collections.sort(allVisible);
 		int total = allVisible.size();
 
@@ -476,6 +492,17 @@ public class MobileHierarchyResolver {
 		Integer actorMgr = graph.managerById.get(actorId);
 		Integer candidateMgr = graph.managerById.get(candidateId);
 		return actorMgr != null && actorMgr.equals(candidateMgr);
+	}
+
+	private static boolean matchesNodeQuery(loginmaster emp, String lowerQuery) {
+		if (emp == null) {
+			return false;
+		}
+		return trim(emp.getFULL_NAME()).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| trim(emp.getUSERNAME()).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| trim(emp.getDESIGNATION()).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| trim(emp.getROLE_TYPE()).toLowerCase(Locale.ROOT).contains(lowerQuery)
+				|| trim(emp.getDEPARTMENT()).toLowerCase(Locale.ROOT).contains(lowerQuery);
 	}
 
 	private static String trim(String value) {

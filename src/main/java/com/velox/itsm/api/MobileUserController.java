@@ -63,11 +63,12 @@ public class MobileUserController {
 
 	@GetMapping("/me/team")
 	public ResponseEntity<Map<String, Object>> myTeam(
+			@RequestParam(value = "q", required = false) String q,
 			@RequestParam(value = "after", required = false) String after,
 			HttpServletRequest request) {
 		MobileUserClaims actor = JwtAuthInterceptor.requireUser(request);
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
-				.body(userService.getMyTeam(actor, after));
+				.body(userService.getMyTeam(actor, after, q));
 	}
 }
