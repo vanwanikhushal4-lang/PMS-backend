@@ -267,6 +267,7 @@ public class MobileOverdueNotificationService {
 			deliverAssigneeEmail(task, due, company, recipient, taskKey, deadlineKey, now);
 			recordPushDeliveryState(task, due, company, recipient, taskKey, deadlineKey, now);
 		} else if (completions != null && ("MD".equals(stage) || "ADMIN".equals(stage))) {
+			currentSession().flush();
 			completions.markAdminEscalated(task.getSR_NO(), now.atOffset(ZoneOffset.UTC).toString());
 		}
 	}

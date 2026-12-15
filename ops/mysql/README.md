@@ -13,3 +13,7 @@ The completion integration tests use H2 by default. To exercise both migrations,
 ## Project staffing and hierarchy state
 
 Apply `003-mobile-project-staffing-and-hierarchy.sql` after `docs/migrations/20261210_add_mobile_project_api_state.sql` (and alongside `001-mobile-task-completion.sql` / `002-mobile-task-completion-guard.sql`). It adds `REVISION`, `ACTOR_LOGINID`, `IDEMPOTENCY_KEY`, and `PAYLOAD_HASH` to `MOBILE_PROJECT_API_STATE` and creates `mobile_project_staffing_event` for audited, idempotent staffing updates. Use `POST /api/mobile/projects/reconcile-legacy` (`dryRun=true` first) to inventory and backfill open legacy `ProjectData` and `DaywiseTask` rows before enabling hierarchy and overdue escalation features.
+
+## Second-reviewer fallback and audit state
+
+Apply `004-mobile-task-completion-reviewer-fallback.sql` after `001-mobile-task-completion.sql` (and alongside `002-mobile-task-completion-guard.sql` and `003-mobile-project-staffing-and-hierarchy.sql`). It adds `manager_source`, `manager_resolved_at`, and `manager_unresolved_reason` to `mobile_task_completion`, and creates `mobile_task_completion_reviewer_audit` to record every automated fallback, in-place repair, operator designation, and unresolved reason without altering `DaywiseTask` assignee/manager text columns protected by `mobile_task_completion_guard`.

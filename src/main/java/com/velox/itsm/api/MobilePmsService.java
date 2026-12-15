@@ -244,6 +244,28 @@ public class MobilePmsService {
 				() -> closeTask(task, actor.name, user)));
 	}
 
+	public Map<String, Object> designateCompletionReviewer(
+			int taskId, Integer reviewerId, String reason, MobileUserClaims user) {
+		DaywiseTask task = currentSession().get(DaywiseTask.class, taskId, LockMode.PESSIMISTIC_WRITE);
+		if (task == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "task_not_found", "Task not found");
+		}
+		if (!taskBelongsToCompany(task, user)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Task is outside the authenticated company scope");
+		}
+		Scope scope = completions.scope(taskId, true);
+		if (scope == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "not_found", "Task is not enrolled for completion approval");
+		}
+		if (reviewerId == null || reviewerId <= 0) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"A valid reviewerId or managerId is required");
+		}
+		Actor operator = completions.actor(user);
+		return Map.of("completion", completions.designateSecondReviewer(scope, task, operator, reviewerId, reason));
+	}
+
 	@Transactional(readOnly = true)
 	public Map<String, Object> getCompletionReviews(MobileUserClaims user, String after) {
 		Actor actor = completions.actor(user);
@@ -1269,9 +1291,11 @@ public class MobilePmsService {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_assignee",
 					"assigneeId or assignedTo must uniquely identify an active employee in the company");
 		}
+		MobileProjectApiState projectState = project == null
+				? null
+				: currentSession().get(MobileProjectApiState.class, project.getSR_NO());
 		DirectoryGraph graph = hierarchyResolver.buildGraph(actor.getCOMPANY(), companyEmployees);
 		if (project != null) {
-			MobileProjectApiState projectState = currentSession().get(MobileProjectApiState.class, project.getSR_NO());
 			Set<Integer> eligible = resolveEligibleProjectAssigneesWithFallback(actor, project, projectState, graph);
 			if (!eligible.contains(assignee.getLOGINID())) {
 				throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
@@ -1295,6 +1319,29 @@ public class MobilePmsService {
 
 		loginmaster teamLead = resolveTaskTeamLead(req, project, assignee, companyEmployees);
 		loginmaster reportingManager = resolveTaskReportingManager(req, assignee, teamLead, companyEmployees);
+		MobileSecondReviewerResolver.Resolution secondReviewer = null;
+		loginmaster resolvedSecondReviewer = reportingManager;
+		if (completions.isEnabled() && teamLead != null) {
+			if (!isBlank(req.getManagerId()) && reportingManager != null) {
+				secondReviewer = MobileSecondReviewerResolver.Resolution.resolved(
+						reportingManager.getLOGINID(),
+						MobileSecondReviewerResolver.DecisionSource.EXPLICIT_REQUEST,
+						Instant.now().toString());
+			} else {
+				secondReviewer = MobileSecondReviewerResolver.resolve(
+						actor.getCOMPANY(),
+						assignee,
+						assignee.getLOGINID(),
+						teamLead.getLOGINID(),
+						project == null ? null : project.getSR_NO(),
+						projectState,
+						companyEmployees,
+						Instant.now());
+				resolvedSecondReviewer = secondReviewer.isResolved()
+						? resolveEmployeeById(secondReviewer.managerId, companyEmployees, true)
+						: null;
+			}
+		}
 
 		Integer maxSrNo = (Integer) currentSession()
 				.createQuery("SELECT MAX(SR_NO) FROM DaywiseTask")
@@ -1324,8 +1371,8 @@ public class MobilePmsService {
 		task.setASSIGNBY(requireFullname(user));
 		task.setDEVELOPER_NAME(assignedTo);
 		task.setTEAM_LEADER(teamLead == null ? "" : trimOrEmpty(teamLead.getFULL_NAME()));
-		task.setMANAGER_NAME(reportingManager != null
-				? trimOrEmpty(reportingManager.getFULL_NAME())
+		task.setMANAGER_NAME(resolvedSecondReviewer != null
+				? trimOrEmpty(resolvedSecondReviewer.getFULL_NAME())
 				: nonEmptyOrDefault(req.getManager(), ""));
 		task.setTESTER_NAME(nonEmptyOrDefault(req.getTester(), ""));
 		task.setSTART_DATE(trimOrEmpty(req.getStartDate()));
@@ -1350,12 +1397,18 @@ public class MobilePmsService {
 		currentSession().save(state);
 		currentSession().flush();
 		Scope scope = null;
-		if (completions.isEnabled() && teamLead != null) {
-			Integer managerId = reportingManager != null && reportingManager.getLOGINID() != teamLead.getLOGINID()
-					? reportingManager.getLOGINID()
-					: null;
-			scope = completions.enroll(task.getSR_NO(), actor.getCOMPANY(), assignee.getLOGINID(),
-					teamLead.getLOGINID(), managerId, actor.getLOGINID());
+		if (completions.isEnabled() && teamLead != null && secondReviewer != null) {
+			scope = completions.enroll(
+					task.getSR_NO(),
+					actor.getCOMPANY(),
+					assignee.getLOGINID(),
+					teamLead.getLOGINID(),
+					secondReviewer.managerId,
+					secondReviewer.source.name(),
+					secondReviewer.resolvedAt,
+					secondReviewer.unresolvedReason,
+					actor.getLOGINID(),
+					null);
 		}
 		return taskWithCompletion(task, scope, scope == null ? null : completions.actor(user), user);
 	}

@@ -20,7 +20,11 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.velox.itsm.api.MobileSecondReviewerResolver.DecisionSource;
+import com.velox.itsm.api.MobileSecondReviewerResolver.Resolution;
 import com.velox.itsm.model.DaywiseTask;
+import com.velox.itsm.model.MobileProjectApiState;
+import com.velox.itsm.model.loginmaster;
 
 /** Completion review for tasks and directory accounts explicitly enrolled in the workflow. */
 @Service
@@ -52,6 +56,15 @@ public class MobileTaskCompletionService {
 
 	Scope enroll(int taskId, String company, int assigneeId, int leadId, Integer managerId, Integer assignerId,
 			String adminEscalatedAt) {
+		String resolvedAt = managerId == null ? null : Instant.now().toString();
+		String source = managerId == null ? null : DecisionSource.REPORTING_MANAGER.name();
+		return enroll(taskId, company, assigneeId, leadId, managerId, source, resolvedAt, null,
+				assignerId, adminEscalatedAt);
+	}
+
+	Scope enroll(int taskId, String company, int assigneeId, int leadId, Integer managerId,
+			String managerSource, String managerResolvedAt, String managerUnresolvedReason,
+			Integer assignerId, String adminEscalatedAt) {
 		if (!enabled) {
 			return null;
 		}
@@ -84,11 +97,29 @@ public class MobileTaskCompletionService {
 		if (scope(taskId, true) != null) {
 			throw conflict("Task is already enrolled in completion approval");
 		}
+		String source = managerId != null
+				? normalizeSource(managerSource, DecisionSource.REPORTING_MANAGER.name())
+				: (escalated != null ? DecisionSource.UNRESOLVED.name() : null);
+		String resolvedAt = managerId != null
+				? normalizeTimestamp(managerResolvedAt, Instant.now().toString())
+				: null;
+		String unresolvedReason = managerId == null
+				? truncate(managerUnresolvedReason, 255)
+				: null;
+
 		jdbc.update("INSERT INTO mobile_task_completion"
-				+ " (task_id, company_name, assignee_id, lead_id, manager_id, assigner_id,"
+				+ " (task_id, company_name, assignee_id, lead_id, manager_id, manager_source,"
+				+ " manager_resolved_at, manager_unresolved_reason, assigner_id,"
 				+ " admin_escalated_at, stage, revision, attempt, manager_required)"
-				+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, FALSE)",
-				taskId, trimmedCompany, assigneeId, leadId, managerId, assignerId, escalated, Stage.OPEN.name());
+				+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, FALSE)",
+				taskId, trimmedCompany, assigneeId, leadId, managerId, source, resolvedAt, unresolvedReason,
+				assignerId, escalated, Stage.OPEN.name());
+		if (managerId != null || escalated != null) {
+			String auditAt = resolvedAt != null ? resolvedAt : (escalated != null ? escalated : Instant.now().toString());
+			recordReviewerAudit(taskId, trimmedCompany, Stage.OPEN, 0L, 0L, null, managerId,
+					source != null ? source : DecisionSource.UNRESOLVED.name(),
+					"ENROLLMENT", assignerId, unresolvedReason, auditAt);
+		}
 		return scope(taskId, false);
 	}
 
@@ -102,8 +133,46 @@ public class MobileTaskCompletionService {
 		if (timestamp.length() > 35) {
 			throw invalid("Escalation timestamp must be at most 35 characters");
 		}
-		return jdbc.update("UPDATE mobile_task_completion SET admin_escalated_at = ?"
+		Scope locked = scope(taskId, true);
+		if (locked == null) {
+			return false;
+		}
+		boolean marked = jdbc.update("UPDATE mobile_task_completion SET admin_escalated_at = ?"
 				+ " WHERE task_id = ? AND admin_escalated_at IS NULL", timestamp, taskId) > 0;
+
+		if (locked.managerId != null && validReviewers(locked, true)) {
+			if (marked || locked.managerSource == null || locked.managerUnresolvedReason != null) {
+				String source = normalizeSource(locked.managerSource, DecisionSource.REPORTING_MANAGER.name());
+				String resolvedAt = normalizeTimestamp(locked.managerResolvedAt, timestamp);
+				jdbc.update("UPDATE mobile_task_completion SET manager_source = ?, manager_resolved_at = ?,"
+						+ " manager_unresolved_reason = NULL WHERE task_id = ?",
+						source, resolvedAt, taskId);
+				if (marked) {
+					recordReviewerAudit(taskId, locked.company, locked.stage, locked.revision, locked.attempt,
+							locked.managerId, locked.managerId, source, "ESCALATION", null, null, timestamp);
+				}
+			}
+			return marked;
+		}
+
+		Resolution resolution = resolveSecondReviewerFromDatabase(locked, Instant.now());
+		if (resolution.isResolved()) {
+			jdbc.update("UPDATE mobile_task_completion SET manager_id = ?, manager_source = ?,"
+					+ " manager_resolved_at = ?, manager_unresolved_reason = NULL WHERE task_id = ?",
+					resolution.managerId, resolution.source.name(), resolution.resolvedAt, taskId);
+			recordReviewerAudit(taskId, locked.company, locked.stage, locked.revision, locked.attempt,
+					locked.managerId, resolution.managerId, resolution.source.name(), "ESCALATION",
+					null, null, resolution.resolvedAt);
+		} else if (marked || locked.managerId != null
+				|| !Objects.equals(locked.managerUnresolvedReason, resolution.unresolvedReason)) {
+			jdbc.update("UPDATE mobile_task_completion SET manager_id = NULL, manager_source = ?,"
+					+ " manager_resolved_at = NULL, manager_unresolved_reason = ? WHERE task_id = ?",
+					DecisionSource.UNRESOLVED.name(), resolution.unresolvedReason, taskId);
+			recordReviewerAudit(taskId, locked.company, locked.stage, locked.revision, locked.attempt,
+					locked.managerId, null, DecisionSource.UNRESOLVED.name(), "ESCALATION",
+					null, resolution.unresolvedReason, resolution.resolvedAt);
+		}
+		return marked;
 	}
 
 	Scope scope(int taskId, boolean lock) {
@@ -139,17 +208,123 @@ public class MobileTaskCompletionService {
 				Integer.class, actor.company, actor.id);
 	}
 
+	boolean hasValidSecondReviewer(Scope scope) {
+		return scope != null && validReviewers(scope, true);
+	}
+
+	void applyRepairedSecondReviewer(
+			Scope lockedScope,
+			int newManagerId,
+			String decisionSource,
+			String resolvedAt,
+			String backfillEscalatedAt,
+			Integer actorId) {
+		if (!enabled || lockedScope == null) {
+			return;
+		}
+		if (newManagerId <= 0 || newManagerId == lockedScope.assigneeId || newManagerId == lockedScope.leadId
+				|| !accountInCompany(newManagerId, lockedScope.company)) {
+			throw invalid("Repaired reviewer must be an active company employee distinct from assignee and Team Lead");
+		}
+		String source = normalizeSource(decisionSource, DecisionSource.PROJECT_MANAGER.name());
+		String decidedAt = normalizeTimestamp(resolvedAt, Instant.now().toString());
+		if (!lockedScope.adminEscalated && backfillEscalatedAt != null && !backfillEscalatedAt.isBlank()) {
+			String escalated = normalizeTimestamp(backfillEscalatedAt, decidedAt);
+			jdbc.update("UPDATE mobile_task_completion SET admin_escalated_at = ?,"
+					+ " manager_id = ?, manager_source = ?, manager_resolved_at = ?,"
+					+ " manager_unresolved_reason = NULL WHERE task_id = ?",
+					escalated, newManagerId, source, decidedAt, lockedScope.taskId);
+		} else {
+			jdbc.update("UPDATE mobile_task_completion SET manager_id = ?, manager_source = ?,"
+					+ " manager_resolved_at = ?, manager_unresolved_reason = NULL WHERE task_id = ?",
+					newManagerId, source, decidedAt, lockedScope.taskId);
+		}
+		recordReviewerAudit(lockedScope.taskId, lockedScope.company, lockedScope.stage,
+				lockedScope.revision, lockedScope.attempt, lockedScope.managerId, newManagerId,
+				source, "REPAIR", actorId, null, decidedAt);
+	}
+
+	void recordUnresolvedRepair(
+			Scope lockedScope,
+			String reason,
+			String resolvedAt,
+			String backfillEscalatedAt,
+			Integer actorId) {
+		if (!enabled || lockedScope == null) {
+			return;
+		}
+		String truncatedReason = truncate(reason, 255);
+		String decidedAt = normalizeTimestamp(resolvedAt, Instant.now().toString());
+		boolean changed = lockedScope.managerId != null
+				|| !DecisionSource.UNRESOLVED.name().equals(lockedScope.managerSource)
+				|| !Objects.equals(lockedScope.managerUnresolvedReason, truncatedReason)
+				|| (!lockedScope.adminEscalated && backfillEscalatedAt != null && !backfillEscalatedAt.isBlank());
+		if (!changed) {
+			return;
+		}
+		if (!lockedScope.adminEscalated && backfillEscalatedAt != null && !backfillEscalatedAt.isBlank()) {
+			String escalated = normalizeTimestamp(backfillEscalatedAt, decidedAt);
+			jdbc.update("UPDATE mobile_task_completion SET admin_escalated_at = ?,"
+					+ " manager_id = NULL, manager_source = ?, manager_resolved_at = NULL,"
+					+ " manager_unresolved_reason = ? WHERE task_id = ?",
+					escalated, DecisionSource.UNRESOLVED.name(), truncatedReason, lockedScope.taskId);
+		} else {
+			jdbc.update("UPDATE mobile_task_completion SET manager_id = NULL, manager_source = ?,"
+					+ " manager_resolved_at = NULL, manager_unresolved_reason = ? WHERE task_id = ?",
+					DecisionSource.UNRESOLVED.name(), truncatedReason, lockedScope.taskId);
+		}
+		recordReviewerAudit(lockedScope.taskId, lockedScope.company, lockedScope.stage,
+				lockedScope.revision, lockedScope.attempt, lockedScope.managerId, null,
+				DecisionSource.UNRESOLVED.name(), "REPAIR", actorId, truncatedReason, decidedAt);
+	}
+
+	Map<String, Object> designateSecondReviewer(
+			Scope lockedScope, DaywiseTask task, Actor operator, int reviewerId, String rawReason) {
+		if (!enabled || lockedScope == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "not_found", "Task completion workflow is unavailable");
+		}
+		if (operator == null || !lockedScope.company.equalsIgnoreCase(operator.company)) {
+			throw forbidden();
+		}
+		if (!isOpen(task) || lockedScope.stage == Stage.COMPLETED) {
+			throw conflict("Closed or completed tasks cannot update completion reviewers");
+		}
+		if (reviewerId <= 0 || reviewerId == lockedScope.assigneeId || reviewerId == lockedScope.leadId) {
+			throw invalid("Designated reviewer must be distinct from the assignee and Team Lead");
+		}
+		if (!accountInCompany(reviewerId, lockedScope.company)) {
+			throw invalid("Designated reviewer must be an active employee in the task company");
+		}
+		String reason = truncate(rawReason, 255);
+		String decidedAt = Instant.now().toString();
+		jdbc.update("UPDATE mobile_task_completion SET manager_id = ?, manager_source = ?,"
+				+ " manager_resolved_at = ?, manager_unresolved_reason = NULL WHERE task_id = ?",
+				reviewerId, DecisionSource.OPERATOR_OVERRIDE.name(), decidedAt, lockedScope.taskId);
+		recordReviewerAudit(lockedScope.taskId, lockedScope.company, lockedScope.stage,
+				lockedScope.revision, lockedScope.attempt, lockedScope.managerId, reviewerId,
+				DecisionSource.OPERATOR_OVERRIDE.name(), "OPERATOR_DESIGNATION", operator.id, reason, decidedAt);
+		Scope updated = scope(lockedScope.taskId, false);
+		boolean managerRequired = updated.managerRequired
+				|| (updated.stage == Stage.OPEN || updated.stage == Stage.CHANGES_REQUESTED) && updated.adminEscalated;
+		return snapshot(updated, updated.stage, updated.revision, updated.attempt, managerRequired,
+				isOpen(task) && (updated.stage == Stage.OPEN || updated.stage == Stage.CHANGES_REQUESTED)
+						&& validReviewers(updated, managerRequired),
+				false);
+	}
+
 	Actor actor(MobileUserClaims claims) {
 		if (!enabled || claims.getUsername() == null || claims.getCompany() == null
 				|| claims.getUsername().isBlank() || claims.getCompany().isBlank()) {
 			return null;
 		}
-		List<Actor> rows = jdbc.query("SELECT LOGINID, COMPANY, USERNAME, FULL_NAME FROM LOGINMASTER"
+		List<Actor> rows = jdbc.query("SELECT LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS FROM LOGINMASTER"
 				+ " WHERE LOWER(USERNAME) = LOWER(?) AND LOWER(COMPANY) = LOWER(?)",
-				(row, index) -> new Actor(row.getInt("LOGINID"), row.getString("COMPANY"),
-						row.getString("USERNAME"), row.getString("FULL_NAME")),
+				(row, index) -> MobileReportingLine.isActiveStatus(row.getString("ACTIVE_STATUS"))
+						? new Actor(row.getInt("LOGINID"), row.getString("COMPANY"),
+								row.getString("USERNAME"), row.getString("FULL_NAME"))
+						: null,
 				claims.getUsername(), claims.getCompany());
-		if (rows.size() != 1) {
+		if (rows.size() != 1 || rows.get(0) == null) {
 			return null;
 		}
 		Actor actor = rows.get(0);
@@ -287,13 +462,22 @@ public class MobileTaskCompletionService {
 		}
 
 		long next = scope.revision + 1;
+		String eventAt = Instant.now().toString();
 		jdbc.update("UPDATE mobile_task_completion SET stage = ?, revision = ?, attempt = ?, manager_required = ? WHERE task_id = ?",
 				target.name(), next, attempt, managerRequired, scope.taskId);
 		jdbc.update("INSERT INTO mobile_task_completion_event"
 				+ " (task_id, revision, attempt, actor_id, actor_name, action, event_kind, event_at, note, request_key,"
 				+ " prior_stage, result_stage, manager_required) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-				scope.taskId, next, attempt, actor.id, actor.name, action, eventKind, Instant.now().toString(), note,
+				scope.taskId, next, attempt, actor.id, actor.name, action, eventKind, eventAt, note,
 				requestKey, scope.stage.name(), target.name(), managerRequired);
+		if (managerRequired && ("submitted".equals(eventKind) || "leadApproval".equals(eventKind))) {
+			String triggerAction = "submitted".equals(eventKind)
+					? "SUBMIT_REVALIDATION"
+					: "LEAD_APPROVAL_REVALIDATION";
+			String decisionSource = normalizeSource(scope.managerSource, DecisionSource.REPORTING_MANAGER.name());
+			recordReviewerAudit(scope.taskId, scope.company, target, next, attempt,
+					scope.managerId, scope.managerId, decisionSource, triggerAction, actor.id, null, eventAt);
+		}
 		if (target == Stage.COMPLETED) {
 			closeTask.run();
 		}
@@ -321,14 +505,160 @@ public class MobileTaskCompletionService {
 	}
 
 	private boolean validReviewers(Scope scope, boolean managerRequired) {
-		return accountInCompany(scope.leadId, scope.company)
-				&& (!managerRequired || scope.managerId != null && accountInCompany(scope.managerId, scope.company));
+		return scope.leadId > 0
+				&& scope.leadId != scope.assigneeId
+				&& accountInCompany(scope.leadId, scope.company)
+				&& (!managerRequired || (scope.managerId != null
+						&& scope.managerId > 0
+						&& scope.managerId != scope.assigneeId
+						&& scope.managerId != scope.leadId
+						&& accountInCompany(scope.managerId, scope.company)
+						&& hasSecondReviewerAuthority(scope)));
 	}
 
-	private boolean accountInCompany(int id, String company) {
-		List<String> matches = jdbc.queryForList("SELECT COMPANY FROM LOGINMASTER WHERE LOGINID = ?"
-				+ " AND FULL_NAME IS NOT NULL AND TRIM(FULL_NAME) <> ''", String.class, id);
-		return matches.size() == 1 && company.equalsIgnoreCase(matches.get(0));
+	private boolean hasSecondReviewerAuthority(Scope scope) {
+		if (!DecisionSource.PROJECT_MANAGER.name().equals(scope.managerSource)) {
+			return true;
+		}
+		List<Integer> projectIds = jdbc.query(
+				"SELECT PROJECT_ID FROM DaywiseTask WHERE SR_NO = ?",
+				(row, index) -> row.getObject("PROJECT_ID", Integer.class),
+				scope.taskId);
+		if (projectIds.isEmpty() || projectIds.get(0) == null) {
+			return false;
+		}
+		List<MobileProjectApiState> states = jdbc.query(
+				"SELECT PROJECT_SR_NO, COMPANY, PROJECT_MANAGER_LOGINID, TEAM_LEAD_LOGINID"
+						+ " FROM MOBILE_PROJECT_API_STATE WHERE PROJECT_SR_NO = ?",
+				(row, index) -> {
+					MobileProjectApiState s = new MobileProjectApiState();
+					s.setProjectSrNo(row.getInt("PROJECT_SR_NO"));
+					s.setCompany(row.getString("COMPANY"));
+					s.setProjectManagerLoginId(row.getInt("PROJECT_MANAGER_LOGINID"));
+					s.setTeamLeadLoginId(row.getObject("TEAM_LEAD_LOGINID", Integer.class));
+					return s;
+				},
+				projectIds.get(0));
+		if (states.size() != 1) {
+			return false;
+		}
+		MobileProjectApiState projectState = states.get(0);
+		if (projectState.getCompany() == null
+				|| !scope.company.equalsIgnoreCase(projectState.getCompany().trim())
+				|| projectState.getProjectManagerLoginId() <= 0) {
+			return false;
+		}
+		// Keep the selected reviewer stable once an approval attempt is in progress.
+		if (scope.stage == Stage.LEAD_REVIEW || scope.stage == Stage.MANAGER_REVIEW) {
+			return true;
+		}
+		return Objects.equals(scope.managerId, projectState.getProjectManagerLoginId());
+	}
+
+	Resolution resolveSecondReviewerFromDatabase(Scope scope, Instant now) {
+		List<Integer> projectIds = jdbc.query(
+				"SELECT PROJECT_ID FROM DaywiseTask WHERE SR_NO = ?",
+				(row, index) -> row.getObject("PROJECT_ID", Integer.class),
+				scope.taskId);
+		Integer projectId = projectIds.isEmpty() ? null : projectIds.get(0);
+		MobileProjectApiState projectState = null;
+		if (projectId != null && projectId > 0) {
+			List<MobileProjectApiState> states = jdbc.query(
+					"SELECT PROJECT_SR_NO, COMPANY, PROJECT_MANAGER_LOGINID, TEAM_LEAD_LOGINID"
+							+ " FROM MOBILE_PROJECT_API_STATE WHERE PROJECT_SR_NO = ?",
+					(row, index) -> {
+						MobileProjectApiState s = new MobileProjectApiState();
+						s.setProjectSrNo(row.getInt("PROJECT_SR_NO"));
+						s.setCompany(row.getString("COMPANY"));
+						s.setProjectManagerLoginId(row.getInt("PROJECT_MANAGER_LOGINID"));
+						s.setTeamLeadLoginId(row.getObject("TEAM_LEAD_LOGINID", Integer.class));
+						return s;
+					},
+					projectId);
+			if (states.size() == 1) {
+				projectState = states.get(0);
+			}
+		}
+		List<loginmaster> directory = jdbc.query(
+				"SELECT LOGINID, USERNAME, FULL_NAME, COMPANY, ACTIVE_STATUS, REPORTING_TO_MANAGER"
+						+ " FROM LOGINMASTER WHERE LOWER(COMPANY) = LOWER(?)",
+				(row, index) -> {
+					loginmaster emp = new loginmaster();
+					emp.setLOGINID(row.getInt("LOGINID"));
+					emp.setUSERNAME(row.getString("USERNAME"));
+					emp.setFULL_NAME(row.getString("FULL_NAME"));
+					emp.setCOMPANY(row.getString("COMPANY"));
+					emp.setACTIVE_STATUS(row.getString("ACTIVE_STATUS"));
+					emp.setREPORTING_TO_MANAGER(row.getString("REPORTING_TO_MANAGER"));
+					return emp;
+				},
+				scope.company);
+		return MobileSecondReviewerResolver.resolve(
+				scope.company, null, scope.assigneeId, scope.leadId, projectId, projectState, directory, now);
+	}
+
+	void recordReviewerAudit(
+			int taskId,
+			String company,
+			Stage stage,
+			long revision,
+			long attempt,
+			Integer previousManagerId,
+			Integer selectedManagerId,
+			String decisionSource,
+			String triggerAction,
+			Integer actorId,
+			String reason,
+			String decidedAt) {
+		jdbc.update("INSERT INTO mobile_task_completion_reviewer_audit"
+				+ " (task_id, company_name, stage, revision, attempt, previous_manager_id,"
+				+ " selected_manager_id, decision_source, trigger_action, actor_id, reason, decided_at)"
+				+ " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				taskId, company, stage.name(), revision, attempt, previousManagerId, selectedManagerId,
+				normalizeSource(decisionSource, DecisionSource.UNRESOLVED.name()),
+				triggerAction, actorId, truncate(reason, 255),
+				normalizeTimestamp(decidedAt, Instant.now().toString()));
+	}
+
+	private static String normalizeSource(String raw, String fallback) {
+		if (raw == null || raw.isBlank()) {
+			return fallback;
+		}
+		String trimmed = raw.trim();
+		return trimmed.length() <= 40 ? trimmed : trimmed.substring(0, 40);
+	}
+
+	private static String normalizeTimestamp(String raw, String fallback) {
+		if (raw == null || raw.isBlank()) {
+			return fallback;
+		}
+		String trimmed = raw.trim();
+		return trimmed.length() <= 35 ? trimmed : trimmed.substring(0, 35);
+	}
+
+	private static String truncate(String raw, int maxLen) {
+		if (raw == null || raw.isBlank()) {
+			return null;
+		}
+		String trimmed = raw.trim();
+		return trimmed.length() <= maxLen ? trimmed : trimmed.substring(0, maxLen);
+	}
+
+	boolean accountInCompany(int id, String company) {
+		if (id <= 0 || company == null || company.isBlank()) {
+			return false;
+		}
+		List<Boolean> matches = jdbc.query(
+				"SELECT COMPANY, ACTIVE_STATUS FROM LOGINMASTER WHERE LOGINID = ?"
+						+ " AND FULL_NAME IS NOT NULL AND TRIM(FULL_NAME) <> ''",
+				(row, index) -> company.trim().equalsIgnoreCase(trim(row.getString("COMPANY")))
+						&& MobileReportingLine.isActiveStatus(row.getString("ACTIVE_STATUS")),
+				id);
+		return matches.size() == 1 && Boolean.TRUE.equals(matches.get(0));
+	}
+
+	private static String trim(String value) {
+		return value == null ? "" : value.trim();
 	}
 
 	private static boolean canSubmit(Scope scope, Actor actor) {
@@ -380,6 +710,9 @@ public class MobileTaskCompletionService {
 		final int assigneeId;
 		final int leadId;
 		final Integer managerId;
+		final String managerSource;
+		final String managerResolvedAt;
+		final String managerUnresolvedReason;
 		final Integer assignerId;
 		final boolean adminEscalated;
 		final boolean managerRequired;
@@ -393,6 +726,9 @@ public class MobileTaskCompletionService {
 			assigneeId = row.getInt("assignee_id");
 			leadId = row.getInt("lead_id");
 			managerId = row.getObject("manager_id", Integer.class);
+			managerSource = row.getString("manager_source");
+			managerResolvedAt = row.getString("manager_resolved_at");
+			managerUnresolvedReason = row.getString("manager_unresolved_reason");
 			assignerId = row.getObject("assigner_id", Integer.class);
 			adminEscalated = row.getString("admin_escalated_at") != null;
 			managerRequired = row.getBoolean("manager_required");

@@ -30,7 +30,10 @@ final class MobileReportingLine {
 	}
 
 	static boolean isActive(loginmaster employee) {
-		String value = employee.getACTIVE_STATUS();
+		return employee != null && isActiveStatus(employee.getACTIVE_STATUS());
+	}
+
+	static boolean isActiveStatus(String value) {
 		if (value == null) return false;
 		switch (value.trim().toLowerCase(Locale.ROOT)) {
 			case "true":

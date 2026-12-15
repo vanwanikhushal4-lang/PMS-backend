@@ -1,5 +1,6 @@
 package com.velox.itsm.api;
 
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -20,7 +21,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.velox.itsm.api.MobileSecondReviewerResolver.DecisionSource;
+import com.velox.itsm.api.MobileSecondReviewerResolver.Resolution;
+import com.velox.itsm.api.MobileTaskCompletionService.Actor;
 import com.velox.itsm.api.MobileTaskCompletionService.Scope;
+import com.velox.itsm.api.MobileTaskCompletionService.Stage;
 import com.velox.itsm.model.DaywiseTask;
 import com.velox.itsm.model.MobileProjectApiState;
 import com.velox.itsm.model.MobileTaskApiState;
@@ -111,6 +116,162 @@ public class MobileTaskCompletionReconciliationService {
 		report.put("unresolvedCount", unresolved.size());
 		report.put("unresolved", unresolved);
 		return report;
+	}
+
+	public Map<String, Object> repairEscalatedOpenTasks(
+			String targetCompany, boolean dryRun, Collection<Integer> includeTaskIds, MobileUserClaims operatorClaims) {
+		if (!completions.isEnabled()) {
+			throw new MobileApiException(HttpStatus.CONFLICT, "task_completion_disabled",
+					"Task completion approval workflow is disabled");
+		}
+		String companyScope = trimToNull(targetCompany);
+		if (companyScope == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+					"Target company is required for completion reviewer repair");
+		}
+		Set<Integer> included = toIdSet(includeTaskIds);
+		Actor operator = operatorClaims == null ? null : completions.actor(operatorClaims);
+		Integer operatorId = operator == null ? null : operator.id;
+
+		List<Integer> candidateIds = readTx.execute(status -> findCandidateTaskIds(included));
+		if (candidateIds == null) {
+			candidateIds = List.of();
+		}
+
+		List<Integer> repairedTaskIds = new ArrayList<>();
+		List<Integer> wouldRepairTaskIds = new ArrayList<>();
+		List<Integer> reusedTaskIds = new ArrayList<>();
+		List<Map<String, Object>> items = new ArrayList<>();
+		List<Map<String, Object>> unresolved = new ArrayList<>();
+		int[] inspectedCount = { 0 };
+
+		Map<Integer, Scope> existingScopes = completions.scopes(candidateIds);
+		for (Integer taskId : candidateIds) {
+			if (taskId == null || taskId <= 0 || !existingScopes.containsKey(taskId)) {
+				continue;
+			}
+			Scope snapshotScope = existingScopes.get(taskId);
+			if (!companyScope.equalsIgnoreCase(snapshotScope.company)) {
+				continue;
+			}
+			perTaskTx.execute(status -> {
+				repairSingleTask(taskId, companyScope, dryRun, operatorId, inspectedCount,
+						repairedTaskIds, wouldRepairTaskIds, reusedTaskIds, items, unresolved);
+				return null;
+			});
+		}
+
+		Map<String, Object> report = new LinkedHashMap<>();
+		report.put("dryRun", dryRun);
+		report.put("company", companyScope);
+		report.put("inspectedCount", inspectedCount[0]);
+		report.put("repairedCount", repairedTaskIds.size());
+		report.put("repairedTaskIds", repairedTaskIds);
+		if (dryRun) {
+			report.put("wouldRepairCount", wouldRepairTaskIds.size());
+			report.put("wouldRepairTaskIds", wouldRepairTaskIds);
+		}
+		report.put("reusedCount", reusedTaskIds.size());
+		report.put("reusedTaskIds", reusedTaskIds);
+		report.put("unresolvedCount", unresolved.size());
+		report.put("unresolved", unresolved);
+		report.put("items", items);
+		return report;
+	}
+
+	private void repairSingleTask(
+			int taskId,
+			String companyScope,
+			boolean dryRun,
+			Integer operatorId,
+			int[] inspectedCount,
+			List<Integer> repairedTaskIds,
+			List<Integer> wouldRepairTaskIds,
+			List<Integer> reusedTaskIds,
+			List<Map<String, Object>> items,
+			List<Map<String, Object>> unresolved) {
+		Session session = sessionFactory.getCurrentSession();
+		DaywiseTask task = session.get(DaywiseTask.class, taskId, LockMode.PESSIMISTIC_WRITE);
+		if (task == null || !isOpenForEnrollment(task)) {
+			return;
+		}
+		Scope locked = completions.scope(taskId, true);
+		if (locked == null || locked.stage == Stage.COMPLETED || !companyScope.equalsIgnoreCase(locked.company)) {
+			return;
+		}
+		String authoritativeEscalationAt = findAdminEscalationTimestamp(session, locked.company, taskId);
+		if (!locked.adminEscalated && authoritativeEscalationAt == null) {
+			return;
+		}
+		inspectedCount[0]++;
+
+		// Reuse existing valid reviewer so repeated runs are idempotent and preserve in-flight selections
+		if (completions.hasValidSecondReviewer(locked)) {
+			if (!dryRun && !locked.adminEscalated && authoritativeEscalationAt != null) {
+				completions.markAdminEscalated(taskId, authoritativeEscalationAt);
+			}
+			reusedTaskIds.add(taskId);
+			return;
+		}
+
+		MobileTaskApiState apiState = session.get(MobileTaskApiState.class, taskId);
+		MobileProjectApiState projectState = task.getPROJECT_ID() == null
+				? null
+				: session.get(MobileProjectApiState.class, task.getPROJECT_ID());
+		String apiCompany = apiState == null ? null : trimToNull(apiState.getCompany());
+		String projectCompany = projectState == null ? null : trimToNull(projectState.getCompany());
+		if ((apiCompany != null && !locked.company.equalsIgnoreCase(apiCompany))
+				|| (projectCompany != null && !locked.company.equalsIgnoreCase(projectCompany))) {
+			String reason = "Conflicting company between completion scope and task/project state";
+			if (!dryRun) {
+				completions.recordUnresolvedRepair(
+						locked, reason, Instant.now().toString(), authoritativeEscalationAt, operatorId);
+			}
+			Map<String, Object> entry = repairReportEntry(task, locked, null, DecisionSource.UNRESOLVED.name(), reason, "UNRESOLVED");
+			unresolved.add(entry);
+			items.add(entry);
+			return;
+		}
+
+		List<loginmaster> directory = session.createQuery(
+				"FROM loginmaster WHERE COMPANY = :company", loginmaster.class)
+				.setParameter("company", locked.company)
+				.list();
+		Resolution resolution = MobileSecondReviewerResolver.resolve(
+				locked.company,
+				null,
+				locked.assigneeId,
+				locked.leadId,
+				task.getPROJECT_ID(),
+				projectState,
+				directory,
+				Instant.now());
+
+		if (!resolution.isResolved()) {
+			if (!dryRun) {
+				completions.recordUnresolvedRepair(
+						locked, resolution.unresolvedReason, resolution.resolvedAt, authoritativeEscalationAt, operatorId);
+			}
+			Map<String, Object> entry = repairReportEntry(
+					task, locked, null, DecisionSource.UNRESOLVED.name(), resolution.unresolvedReason, "UNRESOLVED");
+			unresolved.add(entry);
+			items.add(entry);
+			return;
+		}
+
+		if (dryRun) {
+			wouldRepairTaskIds.add(taskId);
+			items.add(repairReportEntry(
+					task, locked, resolution.managerId, resolution.source.name(), null, "WOULD_REPAIR"));
+			return;
+		}
+
+		completions.applyRepairedSecondReviewer(
+				locked, resolution.managerId, resolution.source.name(), resolution.resolvedAt,
+				authoritativeEscalationAt, operatorId);
+		repairedTaskIds.add(taskId);
+		items.add(repairReportEntry(
+				task, locked, resolution.managerId, resolution.source.name(), null, "REPAIRED"));
 	}
 
 	private List<Integer> findCandidateTaskIds(Set<Integer> included) {
@@ -224,18 +385,32 @@ public class MobileTaskCompletionReconciliationService {
 			assignerId = assigner.getLOGINID();
 		}
 
-		loginmaster manager = MobileReportingLine.resolveManager(assignee, directory);
-		Integer managerId = (manager != null && manager.getLOGINID() != lead.getLOGINID())
-				? manager.getLOGINID()
-				: null;
+		Resolution resolution = MobileSecondReviewerResolver.resolve(
+				verifiedCompany,
+				assignee,
+				assignee.getLOGINID(),
+				lead.getLOGINID(),
+				project == null ? null : project.getSR_NO(),
+				projectState,
+				directory,
+				Instant.now());
 
 		String adminEscalatedAt = findAdminEscalationTimestamp(session, verifiedCompany, taskId);
 		if (dryRun) {
 			wouldEnrollTaskIds.add(taskId);
 			return;
 		}
-		completions.enroll(taskId, verifiedCompany, assignee.getLOGINID(), lead.getLOGINID(),
-				managerId, assignerId, adminEscalatedAt);
+		completions.enroll(
+				taskId,
+				verifiedCompany,
+				assignee.getLOGINID(),
+				lead.getLOGINID(),
+				resolution.managerId,
+				resolution.source.name(),
+				resolution.resolvedAt,
+				resolution.unresolvedReason,
+				assignerId,
+				adminEscalatedAt);
 		enrolledTaskIds.add(taskId);
 	}
 
@@ -279,7 +454,7 @@ public class MobileTaskCompletionReconciliationService {
 
 	private static String findAdminEscalationTimestamp(Session session, String company, int taskId) {
 		List<TaskOverdueDelivery> rows = session.createQuery(
-				"FROM TaskOverdueDelivery WHERE company = :company AND taskSrNo = :taskId"
+				"FROM TaskOverdueDelivery WHERE LOWER(company) = LOWER(:company) AND taskSrNo = :taskId"
 						+ " AND stage IN ('MD', 'ADMIN') AND deliveryStatus = 'DELIVERED'"
 						+ " ORDER BY createdAt ASC",
 				TaskOverdueDelivery.class)
@@ -337,6 +512,26 @@ public class MobileTaskCompletionReconciliationService {
 		String key = trimToNull(task.getTask_ID());
 		item.put("taskKey", key != null ? key : ("TASK-" + task.getSR_NO()));
 		item.put("reason", reason);
+		return item;
+	}
+
+	private static Map<String, Object> repairReportEntry(
+			DaywiseTask task,
+			Scope scope,
+			Integer proposedReviewer,
+			String decisionSource,
+			String unresolvedReason,
+			String action) {
+		Map<String, Object> item = new LinkedHashMap<>();
+		item.put("taskId", task.getSR_NO());
+		String key = trimToNull(task.getTask_ID());
+		item.put("taskKey", key != null ? key : ("TASK-" + task.getSR_NO()));
+		item.put("currentStage", scope.stage.name());
+		item.put("previousReviewer", scope.managerId);
+		item.put("proposedReviewer", proposedReviewer);
+		item.put("decisionSource", decisionSource);
+		item.put("unresolvedReason", unresolvedReason);
+		item.put("action", action);
 		return item;
 	}
 

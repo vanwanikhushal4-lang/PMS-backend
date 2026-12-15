@@ -134,8 +134,45 @@ public class MobileTaskController {
 		boolean dryRun = body != null && Boolean.TRUE.equals(body.get("dryRun"));
 		List<Integer> excludeTaskIds = parseOptionalIdList(body == null ? null : body.get("excludeTaskIds"), "excludeTaskIds");
 		List<Integer> taskIds = parseOptionalIdList(body == null ? null : body.get("taskIds"), "taskIds");
-		return noStore(reconciliationService.reconcileOpenTasks(
-				admin.getCompany(), dryRun, excludeTaskIds, taskIds));
+		Map<String, Object> result = reconciliationService.reconcileOpenTasks(
+				admin.getCompany(), dryRun, excludeTaskIds, taskIds);
+		if (body != null && Boolean.TRUE.equals(body.get("repairEscalated"))) {
+			Map<String, Object> mutable = new java.util.LinkedHashMap<>(result);
+			mutable.put("repair", reconciliationService.repairEscalatedOpenTasks(
+					admin.getCompany(), dryRun, taskIds, admin));
+			return noStore(mutable);
+		}
+		return noStore(result);
+	}
+
+	@PostMapping("/completion-repair")
+	public ResponseEntity<Map<String, Object>> repairEscalatedCompletions(
+			@RequestBody(required = false) Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims operator = MobileRoleGuard.requireAnyRole(request, "Admin", "MD");
+		if (reconciliationService == null) {
+			throw new MobileApiException(HttpStatus.NOT_FOUND, "not_found",
+					"Task completion repair is unavailable");
+		}
+		boolean dryRun = body != null && Boolean.TRUE.equals(body.get("dryRun"));
+		List<Integer> taskIds = parseOptionalIdList(body == null ? null : body.get("taskIds"), "taskIds");
+		return noStore(reconciliationService.repairEscalatedOpenTasks(
+				operator.getCompany(), dryRun, taskIds, operator));
+	}
+
+	@PostMapping("/{id}/completion/reviewer")
+	public ResponseEntity<Map<String, Object>> designateCompletionReviewer(
+			@PathVariable("id") int taskId,
+			@RequestBody Map<String, Object> body,
+			HttpServletRequest request) {
+		MobileUserClaims operator = MobileRoleGuard.requireAnyRole(request, "Admin", "MD");
+		Integer reviewerId = parseOptionalInt(body == null ? null : body.get("managerId"));
+		if (reviewerId == null) {
+			reviewerId = parseOptionalInt(body == null ? null : body.get("reviewerId"));
+		}
+		Object rawReason = body == null ? null : (body.get("reason") != null ? body.get("reason") : body.get("note"));
+		String reason = rawReason == null ? null : rawReason.toString();
+		return noStore(pmsService.designateCompletionReviewer(taskId, reviewerId, reason, operator));
 	}
 
 	@PostMapping("/{id}/completion/submit")
@@ -280,6 +317,24 @@ public class MobileTaskController {
 		return ResponseEntity.ok()
 				.cacheControl(CacheControl.noStore())
 				.body(body);
+	}
+
+	private static Integer parseOptionalInt(Object raw) {
+		if (raw == null) {
+			return null;
+		}
+		if (raw instanceof Number) {
+			return ((Number) raw).intValue();
+		}
+		String trimmed = raw.toString().trim();
+		if (trimmed.isEmpty()) {
+			return null;
+		}
+		try {
+			return Integer.valueOf(trimmed);
+		} catch (NumberFormatException ex) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Reviewer ID must be an integer");
+		}
 	}
 
 	private static List<Integer> parseOptionalIdList(Object raw, String field) {

@@ -126,6 +126,7 @@ class MobileTaskCompletionTest {
 		});
 		try (Connection connection = source.getConnection()) {
 			ScriptUtils.executeSqlScript(connection, new FileSystemResource("ops/mysql/001-mobile-task-completion.sql"));
+			ScriptUtils.executeSqlScript(connection, new FileSystemResource("ops/mysql/004-mobile-task-completion-reviewer-fallback.sql"));
 			if (mysqlSchema != null) {
 				String trigger = Files.readString(Path.of("ops/mysql/002-mobile-task-completion-guard.sql"))
 						.replace("DELIMITER $$", "").replace("DELIMITER ;", "").replace("END$$", "END");
@@ -481,16 +482,25 @@ class MobileTaskCompletionTest {
 		Map<String, Object> created = inTransaction(() -> pms.createTask(sameLeadAndReportingMgr, manager, "mgr-lead-ok"));
 		int taskId = ((Number) created.get("id")).intValue();
 		Map<String, Object> row = jdbc.queryForMap(
-				"SELECT lead_id, manager_id FROM mobile_task_completion WHERE task_id = ?", taskId);
+				"SELECT lead_id, manager_id, manager_source FROM mobile_task_completion WHERE task_id = ?", taskId);
 		assertEquals(2, ((Number) row.get("lead_id")).intValue());
-		assertEquals(null, row.get("manager_id"));
+		assertEquals(3, ((Number) row.get("manager_id")).intValue());
+		assertEquals("PROJECT_MANAGER", row.get("manager_source"));
+
+		MobileCreateTaskRequest standaloneSameLead = standaloneRequest("1", "2", "Standalone Lead Overlap");
+		Map<String, Object> standaloneCreated = inTransaction(() -> pms.createTask(standaloneSameLead, manager, "mgr-sa-lead"));
+		int standaloneId = ((Number) standaloneCreated.get("id")).intValue();
+		assertEquals(null, jdbc.queryForObject(
+				"SELECT manager_id FROM mobile_task_completion WHERE task_id = ?", Integer.class, standaloneId));
 
 		MobileCreateTaskRequest explicitMgr = taskRequest(projectId, "1", "2", "2026-12-20T10:00:00Z", "Explicit Manager");
 		explicitMgr.setManagerId("3");
 		Map<String, Object> createdWithMgr = inTransaction(() -> pms.createTask(explicitMgr, manager, "mgr-explicit-ok"));
 		int taskWithMgrId = ((Number) createdWithMgr.get("id")).intValue();
-		assertEquals(3, jdbc.queryForObject(
-				"SELECT manager_id FROM mobile_task_completion WHERE task_id = ?", Integer.class, taskWithMgrId));
+		Map<String, Object> explicitRow = jdbc.queryForMap(
+				"SELECT manager_id, manager_source FROM mobile_task_completion WHERE task_id = ?", taskWithMgrId);
+		assertEquals(3, ((Number) explicitRow.get("manager_id")).intValue());
+		assertEquals("EXPLICIT_REQUEST", explicitRow.get("manager_source"));
 	}
 
 	@Test
@@ -580,6 +590,361 @@ class MobileTaskCompletionTest {
 				"SELECT COUNT(*) FROM mobile_task_completion WHERE task_id = ?", Integer.class, taskId));
 		assertEquals(HttpStatus.CONFLICT, assertThrows(MobileApiException.class, () ->
 				disabledReconciliation.reconcileOpenTasks("Alpha", false, null, null)).getStatus());
+	}
+
+	@Test
+	void reviewerFallbackMigrationAddsMetadataColumnsAndEnforcesAuditConstraints() {
+		Map<String, Object> row = jdbc.queryForMap(
+				"SELECT manager_source, manager_resolved_at, manager_unresolved_reason"
+						+ " FROM mobile_task_completion WHERE task_id = 10");
+		assertEquals(null, row.get("manager_source"));
+		assertEquals(null, row.get("manager_resolved_at"));
+		assertEquals(null, row.get("manager_unresolved_reason"));
+
+		jdbc.update("INSERT INTO mobile_task_completion_reviewer_audit"
+				+ " (task_id, company_name, stage, revision, attempt, previous_manager_id,"
+				+ " selected_manager_id, decision_source, trigger_action, actor_id, reason, decided_at)"
+				+ " VALUES (11, 'Alpha', 'OPEN', 0, 0, NULL, 3, 'PROJECT_MANAGER', 'ESCALATION', NULL, NULL, '2026-12-14T09:00:00Z')");
+		assertEquals(1, jdbc.queryForObject(
+				"SELECT COUNT(*) FROM mobile_task_completion_reviewer_audit WHERE task_id = 11", Integer.class));
+
+		assertThrows(org.springframework.dao.DataAccessException.class, () -> jdbc.update(
+				"INSERT INTO mobile_task_completion_reviewer_audit"
+						+ " (task_id, company_name, stage, revision, attempt, previous_manager_id,"
+						+ " selected_manager_id, decision_source, trigger_action, decided_at)"
+						+ " VALUES (9999, 'Alpha', 'OPEN', 0, 0, NULL, 3, 'PROJECT_MANAGER', 'ESCALATION', '2026-12-14T09:00:00Z')"));
+		assertThrows(org.springframework.dao.DataAccessException.class, () -> jdbc.update(
+				"INSERT INTO mobile_task_completion_reviewer_audit"
+						+ " (task_id, company_name, stage, revision, attempt, previous_manager_id,"
+						+ " selected_manager_id, decision_source, trigger_action, decided_at)"
+						+ " VALUES (11, 'Alpha', 'INVALID_STAGE', 0, 0, NULL, 3, 'PROJECT_MANAGER', 'ESCALATION', '2026-12-14T09:00:00Z')"));
+		assertThrows(org.springframework.dao.DataAccessException.class, () -> jdbc.update(
+				"INSERT INTO mobile_task_completion_reviewer_audit"
+						+ " (task_id, company_name, stage, revision, attempt, previous_manager_id,"
+						+ " selected_manager_id, decision_source, trigger_action, decided_at)"
+						+ " VALUES (11, 'Alpha', 'OPEN', 0, 0, NULL, 0, 'PROJECT_MANAGER', 'ESCALATION', '2026-12-14T09:00:00Z')"));
+	}
+
+	@Test
+	void inactiveSecondReviewerCannotSatisfyEscalatedSubmissionOrHoldReviewCapability() {
+		assertEquals(true, completion(pmsDetail(11, developer)).get("canSubmit"));
+		assertTrue(inTransaction(() -> approvals.permissions(manager)).contains(MobileTaskCompletionService.REVIEW_CAPABILITY));
+
+		jdbc.update("UPDATE LOGINMASTER SET ACTIVE_STATUS = 'false' WHERE LOGINID = 3");
+
+		Map<String, Object> blockedView = completion(pmsDetail(11, developer));
+		assertEquals(true, blockedView.get("managerRequired"));
+		assertEquals(false, blockedView.get("canSubmit"));
+		assertFalse(inTransaction(() -> approvals.permissions(manager)).contains(MobileTaskCompletionService.REVIEW_CAPABILITY));
+		assertEquals(HttpStatus.FORBIDDEN, assertThrows(MobileApiException.class,
+				() -> inTransaction(() -> pms.getCompletionReviews(manager, null))).getStatus());
+		assertEquals(HttpStatus.CONFLICT, assertThrows(MobileApiException.class,
+				() -> advance(11, "0", "inactive-mgr-sub", "submit", null, developer)).getStatus());
+	}
+
+	@Test
+	void escalationResolvesFallbackProjectManagerAndAuditsTransitionsAndKeepsAttemptStable() {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE) VALUES"
+				+ " (5,'Alpha','md','MDUser','true','MD'),"
+				+ " (7,'Alpha','pm2','SecondPM','true','Project Manager')");
+		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '2' WHERE LOGINID = 1");
+		int projectId = createTestProject("2");
+		String overdueDueAt = Instant.now().minus(4, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS).toString();
+
+		// Simulate pre-existing enrolled project task where manager_id was NULL before day-3 escalation
+		inTransaction(() -> {
+			DaywiseTask task = new DaywiseTask();
+			task.setSR_NO(40);
+			task.setTask_ID("ESC-40");
+			task.setPROJECT_ID(projectId);
+			task.setSTATUS("Pending");
+			task.setEND_DATE(overdueDueAt);
+			task.setDEVELOPER_NAME("Developer");
+			task.setTEAM_LEADER("Lead");
+			task.setASSIGNBY("Manager");
+			sessions.getCurrentSession().save(task);
+
+			MobileTaskApiState state = new MobileTaskApiState();
+			state.setTaskSrNo(40);
+			state.setCompany("Alpha");
+			state.setActorLoginId(3);
+			state.setAssigneeLoginId(1);
+			state.setRevision(1L);
+			state.setCreatedAt(java.time.LocalDateTime.now());
+			state.setUpdatedAt(java.time.LocalDateTime.now());
+			sessions.getCurrentSession().save(state);
+			return null;
+		});
+		jdbc.update("INSERT INTO mobile_task_completion (task_id, company_name, assignee_id, lead_id, manager_id, assigner_id)"
+				+ " VALUES (40,'Alpha',1,2,NULL,3)");
+
+		// Day-3 overdue scan records MD escalation and resolves fallback PM (id=3)
+		inTransaction(() -> {
+			overdue.scanOverdueTasks();
+			return null;
+		});
+		Map<String, Object> afterEscalation = jdbc.queryForMap(
+				"SELECT manager_id, manager_source, manager_resolved_at, manager_unresolved_reason, admin_escalated_at"
+						+ " FROM mobile_task_completion WHERE task_id = 40");
+		assertEquals(3, ((Number) afterEscalation.get("manager_id")).intValue());
+		assertEquals("PROJECT_MANAGER", afterEscalation.get("manager_source"));
+		assertTrue(afterEscalation.get("manager_resolved_at") != null);
+		assertEquals(null, afterEscalation.get("manager_unresolved_reason"));
+		assertTrue(afterEscalation.get("admin_escalated_at") != null);
+
+		Map<String, Object> devView = completion(pmsDetail(40, developer));
+		assertEquals(true, devView.get("managerRequired"));
+		assertEquals(true, devView.get("canSubmit"));
+
+		Map<String, Object> submitted = advance(40, "0", "esc-fb-sub", "submit", null, developer);
+		assertEquals("LEAD_REVIEW", submitted.get("stage"));
+
+		// Changing project PM mid-attempt keeps the selected reviewer (3) stable for the active attempt
+		jdbc.update("UPDATE MOBILE_PROJECT_API_STATE SET PROJECT_MANAGER_LOGINID = 7 WHERE PROJECT_SR_NO = ?", projectId);
+		Map<String, Object> afterLead = advance(40, "1", "esc-fb-lead", "approve", null, lead);
+		assertEquals("MANAGER_REVIEW", afterLead.get("stage"));
+		assertEquals("Pending", status(40));
+		assertEquals(40, reviewItems(manager).get(0).get("id"));
+		MobileUserClaims secondPm = user("pm2", "SecondPM", "Alpha", "Project Manager");
+		assertEquals(HttpStatus.FORBIDDEN, assertThrows(MobileApiException.class,
+				() -> reviewItems(secondPm)).getStatus());
+		assertEquals(HttpStatus.FORBIDDEN, assertThrows(MobileApiException.class,
+				() -> advance(40, "2", "wrong-pm", "approve", null, secondPm)).getStatus());
+
+		Map<String, Object> completed = advance(40, "2", "esc-fb-pm", "approve", null, manager);
+		assertEquals("COMPLETED", completed.get("stage"));
+		assertEquals("Completed", status(40));
+
+		List<Map<String, Object>> audits = jdbc.queryForList(
+				"SELECT selected_manager_id, decision_source, trigger_action FROM mobile_task_completion_reviewer_audit"
+						+ " WHERE task_id = 40 ORDER BY id ASC");
+		assertEquals(3, audits.size());
+		assertEquals("ESCALATION", audits.get(0).get("trigger_action"));
+		assertEquals("PROJECT_MANAGER", audits.get(0).get("decision_source"));
+		assertEquals("SUBMIT_REVALIDATION", audits.get(1).get("trigger_action"));
+		assertEquals("LEAD_APPROVAL_REVALIDATION", audits.get(2).get("trigger_action"));
+	}
+
+	@Test
+	void distinctReportingManagerRetainsPriorityAndUnresolvedEscalationRecordsReason() {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, REPORTING_TO_MANAGER) VALUES"
+				+ " (5,'Alpha','md','MDUser','true','MD',NULL),"
+				+ " (8,'Alpha','rm','ReportingMgr','true','Manager','2')");
+		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '8' WHERE LOGINID = 1");
+		int projectId = createTestProject("2");
+		String overdueDueAt = Instant.now().minus(4, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS).toString();
+
+		MobileCreateTaskRequest req = taskRequest(projectId, "1", null, overdueDueAt, "Distinct RM");
+		Map<String, Object> created = inTransaction(() -> pms.createTask(req, manager, "rm-priority-1"));
+		int rmTaskId = ((Number) created.get("id")).intValue();
+		assertEquals(8, jdbc.queryForObject(
+				"SELECT manager_id FROM mobile_task_completion WHERE task_id = ?", Integer.class, rmTaskId));
+		assertEquals("REPORTING_MANAGER", jdbc.queryForObject(
+				"SELECT manager_source FROM mobile_task_completion WHERE task_id = ?", String.class, rmTaskId));
+
+		inTransaction(() -> {
+			overdue.scanOverdueTasks();
+			return null;
+		});
+		advance(rmTaskId, "0", "rm-sub", "submit", null, developer);
+		advance(rmTaskId, "1", "rm-lead", "approve", null, lead);
+		// Unrelated PM (id=3) has no approval authority
+		assertEquals(HttpStatus.FORBIDDEN, assertThrows(MobileApiException.class,
+				() -> advance(rmTaskId, "2", "pm-denied", "approve", null, manager)).getStatus());
+		assertEquals(0, reviewItems(manager).size());
+
+		MobileUserClaims rmUser = user("rm", "ReportingMgr", "Alpha", "Manager");
+		assertEquals(rmTaskId, reviewItems(rmUser).get(0).get("id"));
+		assertEquals("COMPLETED", advance(rmTaskId, "2", "rm-ok", "approve", null, rmUser).get("stage"));
+
+		// Now verify unresolved reason when Reporting Manager matches Lead and PM is inactive
+		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '2' WHERE LOGINID = 1");
+		jdbc.update("UPDATE LOGINMASTER SET ACTIVE_STATUS = 'false' WHERE LOGINID = 3");
+		inTransaction(() -> {
+			DaywiseTask task = new DaywiseTask();
+			task.setSR_NO(41);
+			task.setTask_ID("UNRES-41");
+			task.setPROJECT_ID(projectId);
+			task.setSTATUS("Pending");
+			task.setEND_DATE(overdueDueAt);
+			task.setDEVELOPER_NAME("Developer");
+			task.setTEAM_LEADER("Lead");
+			task.setASSIGNBY("Manager");
+			sessions.getCurrentSession().save(task);
+
+			MobileTaskApiState state = new MobileTaskApiState();
+			state.setTaskSrNo(41);
+			state.setCompany("Alpha");
+			state.setActorLoginId(3);
+			state.setAssigneeLoginId(1);
+			state.setRevision(1L);
+			state.setCreatedAt(java.time.LocalDateTime.now());
+			state.setUpdatedAt(java.time.LocalDateTime.now());
+			sessions.getCurrentSession().save(state);
+			return null;
+		});
+		jdbc.update("INSERT INTO mobile_task_completion (task_id, company_name, assignee_id, lead_id, manager_id, assigner_id)"
+				+ " VALUES (41,'Alpha',1,2,NULL,3)");
+		inTransaction(() -> {
+			overdue.scanOverdueTasks();
+			return null;
+		});
+		Map<String, Object> unresolvedRow = jdbc.queryForMap(
+				"SELECT manager_id, manager_source, manager_unresolved_reason FROM mobile_task_completion WHERE task_id = 41");
+		assertEquals(null, unresolvedRow.get("manager_id"));
+		assertEquals("UNRESOLVED", unresolvedRow.get("manager_source"));
+		assertTrue(String.valueOf(unresolvedRow.get("manager_unresolved_reason")).contains("inactive"));
+		assertEquals(false, completion(pmsDetail(41, developer)).get("canSubmit"));
+	}
+
+	@Test
+	void repairEscalatedOpenTasksDryRunRepairsInPlacePreservingHistoryAndSupportsOperatorDesignation() {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE) VALUES"
+				+ " (5,'Alpha','admin','AlphaAdmin','true','Admin'),"
+				+ " (9,'Alpha','alt_mgr','AltMgr','true','Manager')");
+		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '2' WHERE LOGINID = 1");
+		int projectId = createTestProject("2");
+		String escalatedAt = "2026-12-12T08:00:00Z";
+		MobileUserClaims alphaAdmin = user("admin", "AlphaAdmin", "Alpha", "Admin");
+
+		inTransaction(() -> {
+			SessionFactory sf = sessions;
+			for (int id : List.of(50, 51, 52)) {
+				DaywiseTask task = new DaywiseTask();
+				task.setSR_NO(id);
+				task.setTask_ID("REP-" + id);
+				task.setPROJECT_ID(id == 52 ? null : projectId);
+				task.setSTATUS("Pending");
+				task.setDEVELOPER_NAME(id == 52 ? "Lead" : "Developer");
+				task.setTEAM_LEADER(id == 52 ? "Outsider" : "Lead");
+				task.setASSIGNBY("Manager");
+				sf.getCurrentSession().save(task);
+
+				MobileTaskApiState state = new MobileTaskApiState();
+				state.setTaskSrNo(id);
+				state.setCompany(id == 52 ? "Beta" : "Alpha");
+				state.setActorLoginId(id == 52 ? 4 : 3);
+				state.setAssigneeLoginId(id == 52 ? 4 : 1);
+				state.setRevision(1L);
+				state.setCreatedAt(java.time.LocalDateTime.now());
+				state.setUpdatedAt(java.time.LocalDateTime.now());
+				sf.getCurrentSession().save(state);
+			}
+			return null;
+		});
+
+		// 50: OPEN escalated project task missing manager_id
+		// 51: Already in LEAD_REVIEW with escalated timestamp + prior submit event + request_key receipt, missing manager_id
+		// 52: Cross-company (Beta) escalated task that must remain untouched by Alpha repair
+		jdbc.update("INSERT INTO mobile_task_completion"
+				+ " (task_id, company_name, assignee_id, lead_id, manager_id, assigner_id, admin_escalated_at, stage, revision, attempt, manager_required)"
+				+ " VALUES (50,'Alpha',1,2,NULL,3,?,'OPEN',0,0,FALSE),"
+				+ " (51,'Alpha',1,2,NULL,3,?,'LEAD_REVIEW',1,1,TRUE),"
+				+ " (52,'Beta',4,2,NULL,4,?,'OPEN',0,0,FALSE)",
+				escalatedAt, escalatedAt, escalatedAt);
+		jdbc.update("INSERT INTO mobile_task_completion_event"
+				+ " (task_id, revision, attempt, actor_id, actor_name, action, event_kind, event_at, note, request_key, prior_stage, result_stage, manager_required)"
+				+ " VALUES (51, 1, 1, 1, 'Developer', 'submit', 'submitted', '2026-12-13T10:00:00Z', '', 'pre-repair-sub', 'OPEN', 'LEAD_REVIEW', TRUE)");
+
+		assertEquals(false, completion(pmsDetail(50, developer)).get("canSubmit"));
+
+		Map<String, Object> dryRun = reconciliation.repairEscalatedOpenTasks("Alpha", true, List.of(50, 51, 52), alphaAdmin);
+		assertEquals(true, dryRun.get("dryRun"));
+		assertEquals(2, dryRun.get("inspectedCount"));
+		assertEquals(0, dryRun.get("repairedCount"));
+		assertEquals(List.of(50, 51), dryRun.get("wouldRepairTaskIds"));
+		assertEquals(0, dryRun.get("unresolvedCount"));
+		assertEquals(null, jdbc.queryForObject("SELECT manager_id FROM mobile_task_completion WHERE task_id = 50", Integer.class));
+		@SuppressWarnings("unchecked")
+		List<Map<String, Object>> dryItems = (List<Map<String, Object>>) dryRun.get("items");
+		assertEquals(2, dryItems.size());
+		assertEquals("OPEN", dryItems.get(0).get("currentStage"));
+		assertEquals(3, dryItems.get(0).get("proposedReviewer"));
+		assertEquals("LEAD_REVIEW", dryItems.get(1).get("currentStage"));
+		assertEquals(3, dryItems.get(1).get("proposedReviewer"));
+
+		Map<String, Object> applied = reconciliation.repairEscalatedOpenTasks("Alpha", false, List.of(50, 51, 52), alphaAdmin);
+		assertEquals(2, applied.get("repairedCount"));
+		assertEquals(List.of(50, 51), applied.get("repairedTaskIds"));
+		assertEquals(0, applied.get("unresolvedCount"));
+
+		// Verify escalation timestamp, prior event, and request_key receipt are preserved on 50 & 51, and Beta (52) untouched
+		assertEquals(escalatedAt, jdbc.queryForObject(
+				"SELECT admin_escalated_at FROM mobile_task_completion WHERE task_id = 50", String.class));
+		assertEquals(escalatedAt, jdbc.queryForObject(
+				"SELECT admin_escalated_at FROM mobile_task_completion WHERE task_id = 51", String.class));
+		assertEquals(null, jdbc.queryForObject(
+				"SELECT manager_id FROM mobile_task_completion WHERE task_id = 52", Integer.class));
+		assertEquals(1, jdbc.queryForObject(
+				"SELECT COUNT(*) FROM mobile_task_completion_event WHERE task_id = 51 AND request_key = 'pre-repair-sub'",
+				Integer.class));
+
+		// Idempotent replay of original submit receipt on 51 still returns original receipt
+		Map<String, Object> replay51 = advance(51, "0", "pre-repair-sub", "submit", null, developer);
+		assertEquals("LEAD_REVIEW", replay51.get("stage"));
+
+		// 50 is now submittable; 51 advances from LEAD_REVIEW -> MANAGER_REVIEW -> COMPLETED via repaired PM
+		assertEquals(true, completion(pmsDetail(50, developer)).get("canSubmit"));
+		assertEquals("MANAGER_REVIEW", advance(51, "1", "rep-lead-51", "approve", null, lead).get("stage"));
+		assertEquals("Pending", status(51));
+		assertEquals("COMPLETED", advance(51, "2", "rep-mgr-51", "approve", null, manager).get("stage"));
+		assertEquals("Completed", status(51));
+
+		// Re-running repair on 50 reuses existing assignment idempotently
+		Map<String, Object> secondRun = reconciliation.repairEscalatedOpenTasks("Alpha", false, List.of(50, 51), alphaAdmin);
+		assertEquals(0, secondRun.get("repairedCount"));
+		assertEquals(1, secondRun.get("reusedCount"));
+		assertEquals(List.of(50), secondRun.get("reusedTaskIds"));
+
+		// Unresolved task (standalone escalated with no manager) -> repair reports clear reason, operator designates alt_mgr
+		inTransaction(() -> {
+			DaywiseTask task = new DaywiseTask();
+			task.setSR_NO(53);
+			task.setTask_ID("REP-53");
+			task.setSTATUS("Pending");
+			task.setDEVELOPER_NAME("Developer");
+			task.setTEAM_LEADER("Lead");
+			task.setASSIGNBY("Manager");
+			sessions.getCurrentSession().save(task);
+			MobileTaskApiState state = new MobileTaskApiState();
+			state.setTaskSrNo(53);
+			state.setCompany("Alpha");
+			state.setActorLoginId(3);
+			state.setAssigneeLoginId(1);
+			state.setRevision(1L);
+			state.setCreatedAt(java.time.LocalDateTime.now());
+			state.setUpdatedAt(java.time.LocalDateTime.now());
+			sessions.getCurrentSession().save(state);
+			return null;
+		});
+		jdbc.update("INSERT INTO mobile_task_completion"
+				+ " (task_id, company_name, assignee_id, lead_id, manager_id, assigner_id, admin_escalated_at, stage, revision, attempt, manager_required)"
+				+ " VALUES (53,'Alpha',1,2,NULL,3,?,'OPEN',0,0,FALSE)", escalatedAt);
+
+		Map<String, Object> unresolvedRepair = reconciliation.repairEscalatedOpenTasks("Alpha", true, List.of(53), alphaAdmin);
+		assertEquals(1, unresolvedRepair.get("unresolvedCount"));
+		@SuppressWarnings("unchecked")
+		Map<String, Object> unresolvedEntry = ((List<Map<String, Object>>) unresolvedRepair.get("unresolved")).get(0);
+		assertEquals(53, unresolvedEntry.get("taskId"));
+		assertEquals("OPEN", unresolvedEntry.get("currentStage"));
+		assertEquals(null, unresolvedEntry.get("proposedReviewer"));
+		assertTrue(String.valueOf(unresolvedEntry.get("unresolvedReason")).contains("no linked project"));
+
+		// Operator cannot designate assignee, Lead, or cross-company user
+		assertEquals(HttpStatus.BAD_REQUEST, assertThrows(MobileApiException.class,
+				() -> inTransaction(() -> pms.designateCompletionReviewer(53, 1, "Invalid assignee", alphaAdmin))).getStatus());
+		assertEquals(HttpStatus.BAD_REQUEST, assertThrows(MobileApiException.class,
+				() -> inTransaction(() -> pms.designateCompletionReviewer(53, 2, "Invalid lead", alphaAdmin))).getStatus());
+		assertEquals(HttpStatus.FORBIDDEN, assertThrows(MobileApiException.class,
+				() -> inTransaction(() -> pms.designateCompletionReviewer(53, 9, "Cross-company admin", outsider))).getStatus());
+
+		Map<String, Object> designated = inTransaction(() ->
+				pms.designateCompletionReviewer(53, 9, "Assigned by operations", alphaAdmin));
+		assertEquals(true, completion(designated).get("canSubmit"));
+		assertEquals("OPERATOR_OVERRIDE", jdbc.queryForObject(
+				"SELECT manager_source FROM mobile_task_completion WHERE task_id = 53", String.class));
+		assertEquals("OPERATOR_DESIGNATION", jdbc.queryForObject(
+				"SELECT trigger_action FROM mobile_task_completion_reviewer_audit WHERE task_id = 53", String.class));
 	}
 
 	private int createTestProject(String teamLeadId) {

@@ -65,6 +65,7 @@ class MobileEndToEndAcceptanceTest {
 	private JdbcTemplate jdbc;
 	private MobileTaskCompletionService completions;
 	private MobileOverdueNotificationService overdue;
+	private MobileTaskCompletionReconciliationService reconciliation;
 	private MobilePmsService pms;
 	private JwtService jwtService;
 	private MockMvc mockMvc;
@@ -95,6 +96,8 @@ class MobileEndToEndAcceptanceTest {
 		try (Connection connection = dataSource.getConnection()) {
 			ScriptUtils.executeSqlScript(connection,
 					new FileSystemResource("ops/mysql/001-mobile-task-completion.sql"));
+			ScriptUtils.executeSqlScript(connection,
+					new FileSystemResource("ops/mysql/004-mobile-task-completion-reviewer-fallback.sql"));
 		}
 
 		completions = new MobileTaskCompletionService(dataSource, true);
@@ -102,15 +105,17 @@ class MobileEndToEndAcceptanceTest {
 		MobileOpaqueCursor opaqueCursor = new MobileOpaqueCursor(TEST_SECRET);
 		pms = new MobilePmsService(sessions, completions, hierarchyResolver, opaqueCursor);
 		overdue = new MobileOverdueNotificationService(sessions, true, completions);
+		reconciliation = new MobileTaskCompletionReconciliationService(sessions, txManager, completions);
 		MobileUserService userService = new MobileUserService(sessions, hierarchyResolver, opaqueCursor);
 		MobileDashboardService dashboardService = new MobileDashboardService(sessions, overdue);
 		MobileCapabilityService capabilityService = new MobileCapabilityService(sessions, completions);
 		jwtService = new JwtService(TEST_SECRET, 60_000L);
 
 		mockMvc = MockMvcBuilders.standaloneSetup(
+				new MobileAuthController(null, null, jwtService, null, userService, completions, capabilityService),
 				new MobileUserController(userService),
 				new MobileProjectController(pms),
-				new MobileTaskController(pms),
+				new MobileTaskController(pms, reconciliation),
 				new MobileDashboardController(dashboardService))
 				.setControllerAdvice(new MobileApiExceptionHandler())
 				.addInterceptors(new JwtAuthInterceptor(jwtService))
@@ -243,6 +248,332 @@ class MobileEndToEndAcceptanceTest {
 
 				mockMvc.perform(get("/api/mobile/tasks/" + mktTaskId).header("Authorization", mdBetaToken))
 						.andExpect(status().isForbidden());
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+	}
+
+	@Test
+	void escalatedTaskCompletionContractAcrossAllRolesAndRepairPaths() throws Exception {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, DEPARTMENT, REPORTING_TO_MANAGER) VALUES"
+				+ " (2,'Alpha','admin_alpha','Alpha Admin','true','Admin','Admin','IT',NULL),"
+				+ " (44,'Alpha','rm_dev','Ramesh RM','true','Manager','Engineering Manager','Development','41'),"
+				+ " (45,'Alpha','emp_dev_rm','Sonia RMDev','true','Developer','Software Engineer','Development','44')");
+
+		String adminToken = token("admin_alpha", "Alpha Admin", "Admin", "Alpha", "IT", List.of("Home", "Admin"));
+		String mdAlphaToken = token("md_alpha", "Aarav MD", "MD", "Alpha", "Executive", List.of("Home", "PMS"));
+		String mdBetaToken = token("md_beta", "Aarav MD", "MD", "Beta", "Executive", List.of("Home", "PMS"));
+		String pmMktToken = token("pm_mkt", "Aarohi PM", "Project Manager", "Alpha", "Marketing", List.of("Home", "PMS"));
+		String leadMktToken = token("lead_mkt", "Sana Lead", "Team Lead", "Alpha", "Marketing", List.of("Home", "PMS"));
+		String empMktToken = token("emp_mkt1", "Priya Nair", "Developer", "Alpha", "Marketing", List.of("Home"));
+		String pmDevToken = token("pm_dev", "Rohan PM", "Project Manager", "Alpha", "Development", List.of("Home", "PMS"));
+		String leadDevToken = token("lead_dev", "Deepak Lead", "Team Lead", "Alpha", "Development", List.of("Home", "PMS"));
+		String rmDevToken = token("rm_dev", "Ramesh RM", "Manager", "Alpha", "Development", List.of("Home", "PMS"));
+		String empDevRmToken = token("emp_dev_rm", "Sonia RMDev", "Developer", "Alpha", "Development", List.of("Home"));
+
+		String duePast = LocalDateTime.of(2026, 12, 10, 10, 0, 0).atOffset(ZoneOffset.UTC).toString();
+		String dueFuture = LocalDateTime.of(2026, 12, 30, 10, 0, 0).atOffset(ZoneOffset.UTC).toString();
+
+		int[] ids = new int[4];
+		transactions.execute(status -> {
+			try {
+				// Case 1 project: Marketing (emp_mkt1=22 reports to lead_mkt=21; fallback PM is pm_mkt=20)
+				String mktProjBody = mockMvc.perform(post("/api/mobile/projects")
+						.header("Authorization", mdAlphaToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectName\":\"Mkt Escalation\",\"customerName\":\"Acme\",\"functionName\":\"Marketing\","
+								+ "\"responsibility\":\"Marketing Lead\",\"productSuit\":\"SIEM\",\"productTool\":\"Splunk\","
+								+ "\"projectManagerId\":\"20\",\"teamLeadId\":\"21\"}"))
+						.andExpect(status().isCreated())
+						.andReturn().getResponse().getContentAsString();
+				int mktProjId = ((Number) objectMapper.readValue(mktProjBody, Map.class).get("id")).intValue();
+				ids[0] = mktProjId;
+
+				String mktTaskBody = mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", leadMktToken)
+						.header("Idempotency-Key", "contract-mkt-1")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectId\":" + mktProjId + ",\"assigneeId\":\"22\",\"dueAt\":\"" + duePast
+								+ "\",\"module\":\"Mkt Overdue Task\"}"))
+						.andExpect(status().isCreated())
+						.andReturn().getResponse().getContentAsString();
+				ids[1] = ((Number) objectMapper.readValue(mktTaskBody, Map.class).get("id")).intValue();
+
+				// Case 2 project: Development (emp_dev_rm=45 reports to rm_dev=44; lead_dev=41; pm_dev=40)
+				String devProjBody = mockMvc.perform(post("/api/mobile/projects")
+						.header("Authorization", mdAlphaToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectName\":\"Dev RM Priority\",\"customerName\":\"Acme\",\"functionName\":\"Development\","
+								+ "\"responsibility\":\"Dev Lead\",\"productSuit\":\"EDR\",\"productTool\":\"CrowdStrike\","
+								+ "\"projectManagerId\":\"40\",\"teamLeadId\":\"41\"}"))
+						.andExpect(status().isCreated())
+						.andReturn().getResponse().getContentAsString();
+				int devProjId = ((Number) objectMapper.readValue(devProjBody, Map.class).get("id")).intValue();
+
+				String devTaskBody = mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", pmDevToken)
+						.header("Idempotency-Key", "contract-dev-1")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectId\":" + devProjId + ",\"assigneeId\":\"45\",\"dueAt\":\"" + duePast
+								+ "\",\"module\":\"Dev Distinct RM Task\"}"))
+						.andExpect(status().isCreated())
+						.andReturn().getResponse().getContentAsString();
+				ids[2] = ((Number) objectMapper.readValue(devTaskBody, Map.class).get("id")).intValue();
+
+				// Case 3: Ordinary non-escalated task (future deadline)
+				String ordTaskBody = mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", leadMktToken)
+						.header("Idempotency-Key", "contract-ord-1")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"projectId\":" + mktProjId + ",\"assigneeId\":\"22\",\"dueAt\":\"" + dueFuture
+								+ "\",\"module\":\"Ordinary Task\"}"))
+						.andExpect(status().isCreated())
+						.andReturn().getResponse().getContentAsString();
+				ids[3] = ((Number) objectMapper.readValue(ordTaskBody, Map.class).get("id")).intValue();
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+
+		int mktProjId = ids[0];
+		int mktTaskId = ids[1];
+		int devRmTaskId = ids[2];
+		int ordinaryTaskId = ids[3];
+
+		// Trigger day-3 MD escalation on overdue tasks
+		scanAt(LocalDateTime.of(2026, 12, 13, 12, 0, 0));
+
+		// Case 1 HTTP Contract: employee reports to Lead -> fallback PM (pm_mkt)
+		transactions.execute(status -> {
+			try {
+				mockMvc.perform(get("/api/mobile/auth/me").header("Authorization", pmMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.permissions[?(@ == 'tasks.completion.review')]").isNotEmpty());
+
+				mockMvc.perform(get("/api/mobile/tasks/" + mktTaskId).header("Authorization", empMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.id").value(mktTaskId))
+						.andExpect(jsonPath("$.projectId").value(mktProjId))
+						.andExpect(jsonPath("$.project.id").value(mktProjId))
+						.andExpect(jsonPath("$.completion.managerRequired").value(true))
+						.andExpect(jsonPath("$.completion.canSubmit").value(true));
+
+				mockMvc.perform(get("/api/mobile/tasks/assigned-to-me").header("Authorization", empMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$[?(@.id == " + mktTaskId + ")].completion.managerRequired").value(true))
+						.andExpect(jsonPath("$[?(@.id == " + mktTaskId + ")].completion.canSubmit").value(true));
+
+				mockMvc.perform(post("/api/mobile/tasks/" + mktTaskId + "/completion/submit")
+						.header("Authorization", empMktToken)
+						.header("Idempotency-Key", "c1-sub")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"0\"}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.stage").value("LEAD_REVIEW"));
+
+				mockMvc.perform(get("/api/mobile/tasks/completion-reviews").header("Authorization", leadMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.items[?(@.id == " + mktTaskId + ")].completion.stage").value("LEAD_REVIEW"));
+
+				// Lead advances to MANAGER_REVIEW; task stays active and excluded from /completed
+				mockMvc.perform(post("/api/mobile/tasks/" + mktTaskId + "/completion/decision")
+						.header("Authorization", leadMktToken)
+						.header("Idempotency-Key", "c1-lead")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"1\",\"decision\":\"approve\"}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.stage").value("MANAGER_REVIEW"));
+
+				mockMvc.perform(get("/api/mobile/tasks/completed").header("Authorization", empMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$[?(@.id == " + mktTaskId + ")]").isEmpty());
+
+				// Fallback PM sees queue with 200 and closes task; stale revision is 409; replay returns original receipt
+				mockMvc.perform(get("/api/mobile/tasks/completion-reviews").header("Authorization", pmMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.items[?(@.id == " + mktTaskId + ")].completion.stage").value("MANAGER_REVIEW"));
+
+				mockMvc.perform(post("/api/mobile/tasks/" + mktTaskId + "/completion/decision")
+						.header("Authorization", pmMktToken)
+						.header("Idempotency-Key", "c1-pm-stale")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"1\",\"decision\":\"approve\"}"))
+						.andExpect(status().isConflict());
+
+				mockMvc.perform(post("/api/mobile/tasks/" + mktTaskId + "/completion/decision")
+						.header("Authorization", pmMktToken)
+						.header("Idempotency-Key", "c1-pm-ok")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"2\",\"decision\":\"approve\"}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.stage").value("COMPLETED"));
+
+				mockMvc.perform(post("/api/mobile/tasks/" + mktTaskId + "/completion/decision")
+						.header("Authorization", pmMktToken)
+						.header("Idempotency-Key", "c1-pm-ok")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"2\",\"decision\":\"approve\"}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.stage").value("COMPLETED"));
+
+				mockMvc.perform(get("/api/mobile/tasks/completed").header("Authorization", empMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$[?(@.id == " + mktTaskId + ")].status").value("Completed"));
+
+				// Case 2 HTTP Contract: distinct Reporting Manager gets second review; unrelated PM (pm_dev) does not
+				mockMvc.perform(get("/api/mobile/auth/me").header("Authorization", rmDevToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.permissions[?(@ == 'tasks.completion.review')]").isNotEmpty());
+				mockMvc.perform(get("/api/mobile/auth/me").header("Authorization", pmDevToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.permissions[?(@ == 'tasks.completion.review')]").isEmpty());
+
+				mockMvc.perform(post("/api/mobile/tasks/" + devRmTaskId + "/completion/submit")
+						.header("Authorization", empDevRmToken)
+						.header("Idempotency-Key", "c2-sub")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"0\"}"))
+						.andExpect(status().isOk());
+				mockMvc.perform(post("/api/mobile/tasks/" + devRmTaskId + "/completion/decision")
+						.header("Authorization", leadDevToken)
+						.header("Idempotency-Key", "c2-lead")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"1\",\"decision\":\"approve\"}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.stage").value("MANAGER_REVIEW"));
+
+				// Unrelated PM, assignee, and Beta MD cannot approve MANAGER_REVIEW
+				mockMvc.perform(get("/api/mobile/tasks/completion-reviews").header("Authorization", pmDevToken))
+						.andExpect(status().isForbidden());
+				mockMvc.perform(post("/api/mobile/tasks/" + devRmTaskId + "/completion/decision")
+						.header("Authorization", pmDevToken)
+						.header("Idempotency-Key", "c2-pm-denied")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"2\",\"decision\":\"approve\"}"))
+						.andExpect(status().isForbidden());
+				mockMvc.perform(post("/api/mobile/tasks/" + devRmTaskId + "/completion/decision")
+						.header("Authorization", empDevRmToken)
+						.header("Idempotency-Key", "c2-emp-denied")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"2\",\"decision\":\"approve\"}"))
+						.andExpect(status().isForbidden());
+				mockMvc.perform(post("/api/mobile/tasks/" + devRmTaskId + "/completion/decision")
+						.header("Authorization", mdBetaToken)
+						.header("Idempotency-Key", "c2-beta-denied")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"2\",\"decision\":\"approve\"}"))
+						.andExpect(status().isForbidden());
+
+				mockMvc.perform(get("/api/mobile/tasks/completion-reviews").header("Authorization", rmDevToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.items[?(@.id == " + devRmTaskId + ")].completion.stage").value("MANAGER_REVIEW"));
+				mockMvc.perform(post("/api/mobile/tasks/" + devRmTaskId + "/completion/decision")
+						.header("Authorization", rmDevToken)
+						.header("Idempotency-Key", "c2-rm-ok")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"2\",\"decision\":\"approve\"}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.stage").value("COMPLETED"));
+
+				// Case 3 HTTP Contract: Ordinary task -> return with reason -> resubmit -> Lead approval completes
+				mockMvc.perform(post("/api/mobile/tasks/" + ordinaryTaskId + "/completion/submit")
+						.header("Authorization", empMktToken)
+						.header("Idempotency-Key", "c3-sub1")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"0\"}"))
+						.andExpect(status().isOk());
+				mockMvc.perform(post("/api/mobile/tasks/" + ordinaryTaskId + "/completion/decision")
+						.header("Authorization", leadMktToken)
+						.header("Idempotency-Key", "c3-ret")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"1\",\"decision\":\"return\",\"note\":\"Missing attachment\"}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.stage").value("CHANGES_REQUESTED"))
+						.andExpect(jsonPath("$.completion.returned.note").value("Missing attachment"));
+				mockMvc.perform(get("/api/mobile/tasks/" + ordinaryTaskId).header("Authorization", empMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.canSubmit").value(true));
+				mockMvc.perform(post("/api/mobile/tasks/" + ordinaryTaskId + "/completion/submit")
+						.header("Authorization", empMktToken)
+						.header("Idempotency-Key", "c3-sub2")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"2\"}"))
+						.andExpect(status().isOk());
+				mockMvc.perform(post("/api/mobile/tasks/" + ordinaryTaskId + "/completion/decision")
+						.header("Authorization", leadMktToken)
+						.header("Idempotency-Key", "c3-lead-ok")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"revision\":\"3\",\"decision\":\"approve\"}"))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.stage").value("COMPLETED"));
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+
+		// Case 4 HTTP Contract: Already-enrolled escalated open task missing manager_id -> dryRun, repair, idempotent re-run
+		transactions.execute(status -> {
+			DaywiseTask legacyEsc = new DaywiseTask();
+			legacyEsc.setSR_NO(900);
+			legacyEsc.setTask_ID("LEG-900");
+			legacyEsc.setPROJECT_ID(mktProjId);
+			legacyEsc.setSTATUS("Pending");
+			legacyEsc.setDEVELOPER_NAME("Priya Nair");
+			legacyEsc.setTEAM_LEADER("Sana Lead");
+			legacyEsc.setASSIGNBY("Aarohi PM");
+			sessions.getCurrentSession().save(legacyEsc);
+
+			MobileTaskApiState legState = new MobileTaskApiState();
+			legState.setTaskSrNo(900);
+			legState.setCompany("Alpha");
+			legState.setActorLoginId(20);
+			legState.setAssigneeLoginId(22);
+			legState.setRevision(1L);
+			legState.setCreatedAt(LocalDateTime.now());
+			legState.setUpdatedAt(LocalDateTime.now());
+			sessions.getCurrentSession().save(legState);
+			return null;
+		});
+		jdbc.update("INSERT INTO mobile_task_completion"
+				+ " (task_id, company_name, assignee_id, lead_id, manager_id, assigner_id, admin_escalated_at, stage, revision, attempt, manager_required)"
+				+ " VALUES (900,'Alpha',22,21,NULL,20,'2026-12-13T12:00:00Z','OPEN',0,0,FALSE)");
+
+		mockMvc.perform(post("/api/mobile/tasks/completion-repair")
+				.header("Authorization", adminToken)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"dryRun\":true,\"taskIds\":[900]}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.dryRun").value(true))
+				.andExpect(jsonPath("$.wouldRepairCount").value(1))
+				.andExpect(jsonPath("$.items[0].taskId").value(900))
+				.andExpect(jsonPath("$.items[0].currentStage").value("OPEN"))
+				.andExpect(jsonPath("$.items[0].proposedReviewer").value(20));
+
+		mockMvc.perform(post("/api/mobile/tasks/completion-repair")
+				.header("Authorization", adminToken)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"dryRun\":false,\"taskIds\":[900]}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.repairedCount").value(1))
+				.andExpect(jsonPath("$.repairedTaskIds[0]").value(900));
+
+		mockMvc.perform(post("/api/mobile/tasks/completion-repair")
+				.header("Authorization", adminToken)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"dryRun\":false,\"taskIds\":[900]}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.repairedCount").value(0))
+				.andExpect(jsonPath("$.reusedCount").value(1));
+
+		transactions.execute(status -> {
+			try {
+				mockMvc.perform(get("/api/mobile/tasks/900").header("Authorization", empMktToken))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.completion.canSubmit").value(true));
 			} catch (Exception ex) {
 				throw new RuntimeException(ex);
 			}

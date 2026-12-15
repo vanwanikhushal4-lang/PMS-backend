@@ -178,6 +178,35 @@ class MobilePmsControllersTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.dryRun").value(true))
 				.andExpect(jsonPath("$.wouldEnrollCount").value(1));
+
+		when(reconciliationService.repairEscalatedOpenTasks(eq("Velox"), eq(true), eq(Collections.singletonList(50)), any()))
+				.thenReturn(Map.of("dryRun", true, "repairedCount", 0, "wouldRepairCount", 1, "unresolvedCount", 0));
+		mockMvc.perform(post("/api/mobile/tasks/completion-repair"))
+				.andExpect(status().isUnauthorized());
+		mockMvc.perform(post("/api/mobile/tasks/completion-repair")
+				.header("Authorization", tokenFor("dev1", "Developer")))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(post("/api/mobile/tasks/completion-repair")
+				.header("Authorization", tokenFor("admin1", "Admin"))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"dryRun\":true,\"taskIds\":[50]}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.dryRun").value(true))
+				.andExpect(jsonPath("$.wouldRepairCount").value(1));
+
+		when(pmsService.designateCompletionReviewer(eq(53), eq(9), eq("Ops override"), any()))
+				.thenReturn(Map.of("completion", Map.of("stage", "OPEN", "canSubmit", true, "managerRequired", true)));
+		mockMvc.perform(post("/api/mobile/tasks/53/completion/reviewer")
+				.header("Authorization", tokenFor("dev1", "Developer"))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"managerId\":9}"))
+				.andExpect(status().isForbidden());
+		mockMvc.perform(post("/api/mobile/tasks/53/completion/reviewer")
+				.header("Authorization", tokenFor("admin1", "Admin"))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"managerId\":9,\"reason\":\"Ops override\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.completion.canSubmit").value(true));
 	}
 
 	@Test
