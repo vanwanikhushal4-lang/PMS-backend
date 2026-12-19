@@ -74,7 +74,9 @@ class MobileCapabilityServiceTest {
 				+ " (3,'Alpha','lead1','Sana Lead','true','Team Lead'),"
 				+ " (4,'Alpha','dev1','Ravi Dev','true','Developer'),"
 				+ " (5,'Alpha','emp_plain','Plain Emp','true','User'),"
-				+ " (6,'Alpha','inactive1','Old Emp','false','Developer')");
+				+ " (6,'Alpha','inactive1','Old Emp','false','Developer'),"
+				+ " (7,'Alpha','admin1','Nina Admin','true','Admin'),"
+				+ " (8,'Alpha','admin_inactive','Old Admin','false','Admin')");
 
 		transactions.execute(status -> {
 			Session s = sessions.getCurrentSession();
@@ -171,6 +173,44 @@ class MobileCapabilityServiceTest {
 	}
 
 	@Test
+	void grantsReportCapabilityAndDashboardGuardOnlyToActiveAdmin() {
+		MobileCapabilityService service = new MobileCapabilityService(sessions, completions, true, true, true);
+
+		List<String> adminPerms = transactions.execute(status -> service.resolvePermissions(
+				claims("admin1", "Nina Admin", "Admin", "Alpha", List.of("Home", "PMS"))));
+		assertTrue(adminPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
+
+		// Forged capability claim must be stripped for non-Admin and inactive Admin accounts
+		List<String> mdPerms = transactions.execute(status -> service.resolvePermissions(
+				claims("md1", "Aarav MD", "MD", "Alpha", List.of("Home", "PMS", MobileCapabilityService.CAP_PMS_REPORTS_READ))));
+		assertFalse(mdPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
+
+		List<String> inactiveAdminPerms = transactions.execute(status -> service.resolvePermissions(
+				claims("admin_inactive", "Old Admin", "Admin", "Alpha",
+						List.of("Home", MobileCapabilityService.CAP_PMS_REPORTS_READ))));
+		assertFalse(inactiveAdminPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
+
+		MobilePmsDashboardService dashboardService = new MobilePmsDashboardService(sessions);
+		transactions.execute(status -> {
+			loginmaster resolved = dashboardService.requireActiveAdmin(
+					claims("admin1", "Nina Admin", "Admin", "Alpha", List.of("Home")));
+			assertEquals(7, resolved.getLOGINID());
+
+			MobileApiException nonAdminEx = org.junit.jupiter.api.Assertions.assertThrows(
+					MobileApiException.class,
+					() -> dashboardService.requireActiveAdmin(claims("md1", "Aarav MD", "MD", "Alpha", List.of("Home"))));
+			assertEquals(403, nonAdminEx.getStatus().value());
+
+			MobileApiException inactiveEx = org.junit.jupiter.api.Assertions.assertThrows(
+					MobileApiException.class,
+					() -> dashboardService.requireActiveAdmin(
+							claims("admin_inactive", "Old Admin", "Admin", "Alpha", List.of("Home"))));
+			assertEquals(403, inactiveEx.getStatus().value());
+			return null;
+		});
+	}
+
+	@Test
 	void authLoginAndMeReturnCapabilitiesAlongsideLegacyPermissions() throws Exception {
 		LoginService loginService = mock(LoginService.class);
 		LoginDao loginDao = mock(LoginDao.class);
@@ -198,7 +238,8 @@ class MobileCapabilityServiceTest {
 		MobileAuthController controller = new MobileAuthController(
 				loginService, loginDao, jwtService, authService, userService, completions, capabilityService);
 		MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
-				.addMappedInterceptors(new String[] { "/api/mobile/auth/me" }, new JwtAuthInterceptor(jwtService))
+				.addMappedInterceptors(new String[] { "/api/mobile/auth/me", "/api/mobile/auth/logout" },
+						new JwtAuthInterceptor(jwtService))
 				.build();
 
 		transactions.execute(status -> {
@@ -223,6 +264,13 @@ class MobileCapabilityServiceTest {
 						.andExpect(jsonPath("$.permissions[2]").value("tasks.assigned-to-me"))
 						.andExpect(jsonPath("$.permissions[3]").value("users.team.read"))
 						.andExpect(jsonPath("$.permissions[4]").value("projects.team.read"));
+
+				mockMvc.perform(post("/api/mobile/auth/logout")
+						.header("Authorization", "Bearer " + token))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.status").value("logged_out"));
+				org.mockito.Mockito.verify(loginService, org.mockito.Mockito.never())
+						.setactivestatus(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq("Logout"));
 			} catch (Exception ex) {
 				throw new RuntimeException(ex);
 			}

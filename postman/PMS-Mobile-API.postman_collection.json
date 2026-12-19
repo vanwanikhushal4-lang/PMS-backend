@@ -49,6 +49,11 @@
                          "key":  "ticketId",
                          "value":  "2",
                          "type":  "string"
+                     },
+                     {
+                         "key":  "projectId",
+                         "value":  "1",
+                         "type":  "string"
                      }
                  ],
     "item":  [
@@ -306,6 +311,84 @@
                                                                            ]
                                                               }
                                                   }
+                                  },
+                                  {
+                                      "name":  "Get Own Profile",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/auth/profile",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "auth",
+                                                                               "profile"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Update Own Profile",
+                                      "request":  {
+                                                      "method":  "PUT",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/auth/profile",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "auth",
+                                                                               "profile"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"email\":  \"user@velox.local\",\r\n    \"branch\":  \"Mumbai\",\r\n    \"location\":  \"HQ\",\r\n    \"phone\":  \"9876543210\"\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Refresh Token",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/auth/refresh",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "auth",
+                                                                               "refresh"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
                                   }
                               ]
                  },
@@ -357,6 +440,60 @@
                                                                                 }
                                                                             ]
                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Register Push Device Token",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/devices",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "devices"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"token\":  \"fcm-device-token\",\r\n    \"platform\":  \"ANDROID\"\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Unregister Push Device Token",
+                                      "request":  {
+                                                      "method":  "DELETE",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/devices",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "devices"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"token\":  \"fcm-device-token\"\r\n}"
+                                                               }
                                                   }
                                   }
                               ]
@@ -907,6 +1044,192 @@
                                                                    "raw":  ""
                                                                }
                                                   }
+                                  },
+                                  {
+                                      "name":  "List Completion Reviews Queue",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/tasks/completion-reviews",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "tasks",
+                                                                               "completion-reviews"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "after",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Submit Task for Completion Approval",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     },
+                                                                     {
+                                                                         "key":  "Idempotency-Key",
+                                                                         "value":  "submit-{{taskId}}-0"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/tasks/{{taskId}}/completion/submit",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "tasks",
+                                                                               "{{taskId}}",
+                                                                               "completion",
+                                                                               "submit"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"revision\":  \"0\"\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Decide Task Completion (Approve or Return)",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     },
+                                                                     {
+                                                                         "key":  "Idempotency-Key",
+                                                                         "value":  "decision-{{taskId}}-1"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/tasks/{{taskId}}/completion/decision",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "tasks",
+                                                                               "{{taskId}}",
+                                                                               "completion",
+                                                                               "decision"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"revision\":  \"1\",\r\n    \"note\":  \"\",\r\n    \"decision\":  \"approve\"\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Reconcile Open Tasks into Completion Workflow (Admin)",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/tasks/completion-reconcile",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "tasks",
+                                                                               "completion-reconcile"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"excludeTaskIds\":  [\r\n\r\n                       ],\r\n    \"dryRun\":  true,\r\n    \"taskIds\":  [\r\n\r\n                ],\r\n    \"repairEscalated\":  false\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Repair Escalated Open Task Second Reviewers (Admin / MD)",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/tasks/completion-repair",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "tasks",
+                                                                               "completion-repair"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"dryRun\":  true,\r\n    \"taskIds\":  [\r\n\r\n                ]\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Designate Completion Second Reviewer (Admin / MD)",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/tasks/{{taskId}}/completion/reviewer",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "tasks",
+                                                                               "{{taskId}}",
+                                                                               "completion",
+                                                                               "reviewer"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"managerId\":  242,\r\n    \"reason\":  \"Assigned by operations\"\r\n}"
+                                                               }
+                                                  }
                                   }
                               ]
                  },
@@ -1155,6 +1478,204 @@
                                                       "body":  {
                                                                    "mode":  "raw",
                                                                    "raw":  "{\"productSuit\":\"SIEM\",\"solution\":\"QRadar\",\"functionalHead\":\"FH User\",\"teamLeader\":\"TL User\"}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "List Tasks for Project by ID",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/projects/{{projectId}}/tasks",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "projects",
+                                                                               "{{projectId}}",
+                                                                               "tasks"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "limit",
+                                                                                    "value":  "50",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "cursor",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "q",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "assigneeId",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Get Project Team Hierarchy",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/projects/{{projectId}}/team",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "projects",
+                                                                               "{{projectId}}",
+                                                                               "team"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "q",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "after",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Get Project Staffing Options",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/projects/staffing-options?role=manager",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "projects",
+                                                                               "staffing-options"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "role",
+                                                                                    "value":  "manager"
+                                                                                },
+                                                                                {
+                                                                                    "key":  "q",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "after",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "projectManagerId",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "projectId",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Update Project Staffing (Team Lead)",
+                                      "request":  {
+                                                      "method":  "PATCH",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     },
+                                                                     {
+                                                                         "key":  "Idempotency-Key",
+                                                                         "value":  "staff-{{projectId}}-1"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/projects/{{projectId}}/staffing",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "projects",
+                                                                               "{{projectId}}",
+                                                                               "staffing"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"revision\":  1,\r\n    \"teamLeadId\":  \"243\"\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Reconcile Legacy Project \u0026 Task State (Admin)",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/projects/reconcile-legacy",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "projects",
+                                                                               "reconcile-legacy"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"dryRun\":  true\r\n}"
                                                                }
                                                   }
                                   }
@@ -1680,6 +2201,147 @@
                                                                    "raw":  "{\"status\":\"Completed\"}"
                                                                }
                                                   }
+                                  },
+                                  {
+                                      "name":  "Download Requirement Document File",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/documents/requirements/{{reqDocId}}/files/1",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "documents",
+                                                                               "requirements",
+                                                                               "{{reqDocId}}",
+                                                                               "files",
+                                                                               "1"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Download Understanding Document File",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/documents/understandings/{{udDocId}}/files/1",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "documents",
+                                                                               "understandings",
+                                                                               "{{udDocId}}",
+                                                                               "files",
+                                                                               "1"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Get Document People Options",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/documents/people-options",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "documents",
+                                                                               "people-options"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "projectId",
+                                                                                    "value":  "{{projectId}}",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "purpose",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "recordId",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "q",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "after",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Get Kickoff People Options",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/documents/kickoffs/people-options",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "documents",
+                                                                               "kickoffs",
+                                                                               "people-options"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "q",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
                                   }
                               ]
                  },
@@ -2100,6 +2762,61 @@
                                                                                "attachments"
                                                                            ]
                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Update Ticket Priority \u0026 Severity",
+                                      "request":  {
+                                                      "method":  "PATCH",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/priority",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "tickets",
+                                                                               "{{ticketId}}",
+                                                                               "priority"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"priority\":  \"High\",\r\n    \"reason\":  \"Business critical impact\",\r\n    \"severity\":  \"High\"\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Get Ticket Activity",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/tickets/{{ticketId}}/activity",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "tickets",
+                                                                               "{{ticketId}}",
+                                                                               "activity"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
                                                   }
                                   }
                               ]
@@ -8942,6 +9659,122 @@
                                                   }
                                   },
                                   {
+                                      "name":  "GET /reports/today (Admin Only)",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/pms/reports/today?dateBy=assignDate",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "pms",
+                                                                               "reports",
+                                                                               "today"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "dateBy",
+                                                                                    "value":  "assignDate",
+                                                                                    "description":  "assignDate | startDate | dueDate | updateDate"
+                                                                                },
+                                                                                {
+                                                                                    "key":  "status",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "developer",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "customer",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "projectId",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               },
+                                                      "description":  "Admin-only current date DaywiseTask report."
+                                                  }
+                                  },
+                                  {
+                                      "name":  "GET /reports/date-range (Admin Only)",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/pms/reports/date-range?from=2026-12-01&to=2026-12-17&dateBy=assignDate",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "pms",
+                                                                               "reports",
+                                                                               "date-range"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "from",
+                                                                                    "value":  "2026-12-01"
+                                                                                },
+                                                                                {
+                                                                                    "key":  "to",
+                                                                                    "value":  "2026-12-17"
+                                                                                },
+                                                                                {
+                                                                                    "key":  "dateBy",
+                                                                                    "value":  "assignDate",
+                                                                                    "description":  "assignDate | startDate | dueDate | updateDate"
+                                                                                },
+                                                                                {
+                                                                                    "key":  "status",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "developer",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "customer",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "projectId",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               },
+                                                      "description":  "Admin-only date-range DaywiseTask report."
+                                                  }
+                                  },
+                                  {
                                       "name":  "GET /charts",
                                       "request":  {
                                                       "method":  "GET",
@@ -10719,6 +11552,34 @@
                                                                    "raw":  "{\"poNumber\":\"PO-2026-001\",\"customerName\":\"ACME Bank\"}"
                                                                }
                                                   }
+                                  },
+                                  {
+                                      "name":  "Download Purchase Order File",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/sales/purchase-orders/1/files/1",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "sales",
+                                                                               "purchase-orders",
+                                                                               "1",
+                                                                               "files",
+                                                                               "1"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
                                   }
                               ]
                  },
@@ -11056,6 +11917,34 @@
                                                                                "1",
                                                                                "files",
                                                                                "pan"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Download Registration File",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/sales/registrations/1/files/1",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "sales",
+                                                                               "registrations",
+                                                                               "1",
+                                                                               "files",
+                                                                               "1"
                                                                            ]
                                                               },
                                                       "body":  {
@@ -12279,6 +13168,155 @@
                                                       "body":  {
                                                                    "mode":  "raw",
                                                                    "raw":  "{\"reason\":\"Key not transferred\"}"
+                                                               }
+                                                  }
+                                  }
+                              ]
+                 },
+                 {
+                     "name":  "24 - Users \u0026 Team Directory",
+                     "item":  [
+                                  {
+                                      "name":  "Create User (Admin / MD)",
+                                      "request":  {
+                                                      "method":  "POST",
+                                                      "header":  [
+                                                                     {
+                                                                         "key":  "Content-Type",
+                                                                         "value":  "application/json"
+                                                                     }
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/users",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "users"
+                                                                           ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  "{\r\n    \"password\":  \"Velox@123\",\r\n    \"company\":  \"Velox Solutions Pvt. Ltd.\",\r\n    \"lastName\":  \"Developer\",\r\n    \"username\":  \"new_dev\",\r\n    \"email\":  \"new_dev@velox.local\",\r\n    \"role\":  \"Developer\",\r\n    \"firstName\":  \"New\"\r\n}"
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "List Company Users",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/users",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "users"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "q",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "role",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Get My Direct Reports",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/users/me/direct-reports",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "users",
+                                                                               "me",
+                                                                               "direct-reports"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "q",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "cursor",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "limit",
+                                                                                    "value":  "50",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
+                                                               }
+                                                  }
+                                  },
+                                  {
+                                      "name":  "Get My Team Hierarchy",
+                                      "request":  {
+                                                      "method":  "GET",
+                                                      "header":  [
+
+                                                                 ],
+                                                      "url":  {
+                                                                  "raw":  "{{baseUrl}}/api/mobile/users/me/team",
+                                                                  "host":  [
+                                                                               "{{baseUrl}}"
+                                                                           ],
+                                                                  "path":  [
+                                                                               "api",
+                                                                               "mobile",
+                                                                               "users",
+                                                                               "me",
+                                                                               "team"
+                                                                           ],
+                                                                  "query":  [
+                                                                                {
+                                                                                    "key":  "q",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                },
+                                                                                {
+                                                                                    "key":  "after",
+                                                                                    "value":  "",
+                                                                                    "disabled":  true
+                                                                                }
+                                                                            ]
+                                                              },
+                                                      "body":  {
+                                                                   "mode":  "raw",
+                                                                   "raw":  ""
                                                                }
                                                   }
                                   }

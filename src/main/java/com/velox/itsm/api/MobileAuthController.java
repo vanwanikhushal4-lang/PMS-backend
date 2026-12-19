@@ -219,7 +219,6 @@ public class MobileAuthController {
 	@PostMapping("/logout")
 	public ResponseEntity<Map<String, Object>> logout(HttpServletRequest request) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
-		loginService.setactivestatus(user.getUsername(), "Logout");
 		Map<String, Object> body = new LinkedHashMap<>();
 		body.put("status", "logged_out");
 		body.put("username", user.getUsername());

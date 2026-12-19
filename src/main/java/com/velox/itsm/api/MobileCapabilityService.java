@@ -28,12 +28,14 @@ public class MobileCapabilityService {
 	static final String CAP_PROJECTS_TEAM_READ = "projects.team.read";
 	static final String CAP_PROJECTS_STAFFING_MANAGE = "projects.staffing.manage";
 	static final String CAP_TASKS_ASSIGNED_TO_ME = "tasks.assigned-to-me";
+	static final String CAP_PMS_REPORTS_READ = "pms.reports.read";
 
 	private static final Set<String> MANAGED_CAPABILITIES = Set.of(
 			CAP_USERS_TEAM_READ,
 			CAP_PROJECTS_TEAM_READ,
 			CAP_PROJECTS_STAFFING_MANAGE,
 			CAP_TASKS_ASSIGNED_TO_ME,
+			CAP_PMS_REPORTS_READ,
 			MobileTaskCompletionService.REVIEW_CAPABILITY);
 
 	private final SessionFactory sessionFactory;
@@ -80,7 +82,7 @@ public class MobileCapabilityService {
 			}
 		}
 
-		loginmaster actor = resolveActiveActor(claims);
+		loginmaster actor = MobileReportingLine.resolveActiveAccount(sessionFactory.getCurrentSession(), claims);
 		if (actor == null) {
 			return new ArrayList<>(resolved);
 		}
@@ -96,6 +98,9 @@ public class MobileCapabilityService {
 		}
 		if (projectsTeamEnabled && canReadProjectTeam(actor, resolved)) {
 			resolved.add(CAP_PROJECTS_TEAM_READ);
+		}
+		if (MobileReportingLine.isActiveAdmin(actor)) {
+			resolved.add(CAP_PMS_REPORTS_READ);
 		}
 
 		return new ArrayList<>(resolved);
@@ -150,27 +155,6 @@ public class MobileCapabilityService {
 		return assignedProjectTasks != null && assignedProjectTasks > 0L;
 	}
 
-	private loginmaster resolveActiveActor(MobileUserClaims claims) {
-		String username = trim(claims.getUsername());
-		String company = trim(claims.getCompany());
-		if (username.isEmpty() || company.isEmpty()) {
-			return null;
-		}
-		List<loginmaster> rows = sessionFactory.getCurrentSession().createQuery(
-				"FROM loginmaster WHERE LOWER(USERNAME) = LOWER(:username) "
-						+ "AND LOWER(COMPANY) = LOWER(:company) ORDER BY LOGINID ASC",
-				loginmaster.class)
-				.setParameter("username", username)
-				.setParameter("company", company)
-				.setMaxResults(2)
-				.list();
-		if (rows.size() != 1) {
-			return null;
-		}
-		loginmaster account = rows.get(0);
-		return MobileReportingLine.isActive(account) ? account : null;
-	}
-
 	private static String trim(String value) {
 		return value == null ? "" : value.trim();
 	}
@@ -181,6 +165,7 @@ public class MobileCapabilityService {
 				CAP_PROJECTS_TEAM_READ,
 				CAP_PROJECTS_STAFFING_MANAGE,
 				CAP_TASKS_ASSIGNED_TO_ME,
+				CAP_PMS_REPORTS_READ,
 				MobileTaskCompletionService.REVIEW_CAPABILITY);
 	}
 }

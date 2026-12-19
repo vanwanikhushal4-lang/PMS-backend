@@ -3,6 +3,7 @@ package com.velox.itsm.api;
 import static com.velox.itsm.api.MobileApiResponses.createdData;
 import static com.velox.itsm.api.MobileApiResponses.okData;
 import static com.velox.itsm.api.MobileApiResponses.okItems;
+import static com.velox.itsm.api.MobileRoleGuard.requireAdmin;
 import static com.velox.itsm.api.MobileRoleGuard.requireAuthenticated;
 
 import java.util.Map;
@@ -79,6 +80,34 @@ public class MobilePmsDashboardController {
 	public ResponseEntity<Map<String, Object>> notifications(HttpServletRequest request) {
 		MobileUserClaims user = requireAuthenticated(request);
 		return okData(pmsDashboardService.getNotifications(user));
+	}
+
+	@GetMapping("/reports/today")
+	public ResponseEntity<Map<String, Object>> todayReport(
+			@RequestParam(value = "dateBy", required = false) String dateBy,
+			@RequestParam(value = "status", required = false) String status,
+			@RequestParam(value = "developer", required = false) String developer,
+			@RequestParam(value = "customer", required = false) String customer,
+			@RequestParam(value = "projectId", required = false) Integer projectId,
+			HttpServletRequest request) {
+		MobileUserClaims admin = requireAdmin(request);
+		return okData(pmsDashboardService.getTodayTaskReport(
+				admin, dateBy, status, developer, customer, projectId));
+	}
+
+	@GetMapping("/reports/date-range")
+	public ResponseEntity<Map<String, Object>> dateRangeReport(
+			@RequestParam(value = "from", required = false) String from,
+			@RequestParam(value = "to", required = false) String to,
+			@RequestParam(value = "dateBy", required = false) String dateBy,
+			@RequestParam(value = "status", required = false) String status,
+			@RequestParam(value = "developer", required = false) String developer,
+			@RequestParam(value = "customer", required = false) String customer,
+			@RequestParam(value = "projectId", required = false) Integer projectId,
+			HttpServletRequest request) {
+		MobileUserClaims admin = requireAdmin(request);
+		return okData(pmsDashboardService.getDateRangeTaskReport(
+				admin, from, to, dateBy, status, developer, customer, projectId));
 	}
 
 	@GetMapping("/assign-tasks")

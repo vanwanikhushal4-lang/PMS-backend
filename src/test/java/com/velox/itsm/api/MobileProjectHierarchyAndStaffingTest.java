@@ -238,7 +238,12 @@ class MobileProjectHierarchyAndStaffingTest {
 				mockMvc.perform(get("/api/mobile/projects/" + projectId)
 						.header("Authorization", leadMktToken))
 						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.data.staffing.projectManager.id").value(17))
+						.andExpect(jsonPath("$.data.staffing.projectManager.name").value("Aarohi Patel"))
+						.andExpect(jsonPath("$.data.staffing.projectManager.department").value("Marketing"))
 						.andExpect(jsonPath("$.data.staffing.teamLead.id").value(21))
+						.andExpect(jsonPath("$.data.staffing.teamLead.name").value("Sana Roy"))
+						.andExpect(jsonPath("$.data.staffing.teamLead.department").value("Marketing"))
 						.andExpect(jsonPath("$.data.staffing.canSetTeamLead").value(false))
 						.andExpect(jsonPath("$.data.staffing.canAssignTasks").value(true));
 

@@ -8,14 +8,20 @@ import static com.velox.itsm.api.MobileApiResponses.nonEmptyOr;
 import static com.velox.itsm.api.MobileApiResponses.trim;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 import org.hibernate.Query;
 import org.hibernate.Session;
@@ -27,8 +33,11 @@ import org.springframework.transaction.annotation.Transactional;
 import com.velox.itsm.model.AssignTaskDetails;
 import com.velox.itsm.model.ClientFeedback;
 import com.velox.itsm.model.DaywiseTask;
+import com.velox.itsm.model.MobileProjectApiState;
+import com.velox.itsm.model.MobileTaskApiState;
 import com.velox.itsm.model.ProjectData;
 import com.velox.itsm.model.TeamFeedback;
+import com.velox.itsm.model.loginmaster;
 
 /**
  * PMS analytics, delayed/on-hold task tracking, handover tasks, and team/client feedback services.
@@ -40,6 +49,8 @@ public class MobilePmsDashboardService {
 	private static final DateTimeFormatter DMY_DASH = DateTimeFormatter.ofPattern("dd-MM-yyyy");
 	private static final DateTimeFormatter DMY_DOT = DateTimeFormatter.ofPattern("dd.MM.yyyy");
 	private static final DateTimeFormatter YMD_DASH = DateTimeFormatter.ofPattern("yyyy-MM-dd");
+	private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Kolkata");
+	private static final long MAX_REPORT_RANGE_DAYS = 366L;
 
 	private final SessionFactory sessionFactory;
 
@@ -215,6 +226,33 @@ public class MobilePmsDashboardService {
 			out.add(toTaskSummaryMap(t));
 		}
 		return out;
+	}
+
+	/** Admin-only current-date task report backed by DaywiseTask. */
+	@Transactional(readOnly = true)
+	public Map<String, Object> getTodayTaskReport(MobileUserClaims user, String dateBy,
+			String status, String developer, String customer, Integer projectId) {
+		loginmaster admin = requireActiveAdmin(user);
+		LocalDate today = LocalDate.now(REPORT_ZONE);
+		return buildTaskReport(admin, today, today, "today", dateBy, status, developer, customer, projectId);
+	}
+
+	/** Admin-only date-range task report backed by DaywiseTask. */
+	@Transactional(readOnly = true)
+	public Map<String, Object> getDateRangeTaskReport(MobileUserClaims user, String fromRaw, String toRaw,
+			String dateBy, String status, String developer, String customer, Integer projectId) {
+		loginmaster admin = requireActiveAdmin(user);
+		LocalDate from = parseRequiredReportDate(fromRaw, "from");
+		LocalDate to = parseRequiredReportDate(toRaw, "to");
+		if (from.isAfter(to)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_date_range",
+					"from date must not be after to date");
+		}
+		if (ChronoUnit.DAYS.between(from, to) + 1L > MAX_REPORT_RANGE_DAYS) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_date_range",
+					"Date range must not exceed " + MAX_REPORT_RANGE_DAYS + " days");
+		}
+		return buildTaskReport(admin, from, to, "date-range", dateBy, status, developer, customer, projectId);
 	}
 
 	@Transactional(readOnly = true)
@@ -468,6 +506,18 @@ public class MobilePmsDashboardService {
 				|| "Implementor".equalsIgnoreCase(role);
 	}
 
+	/** Enforce active Admin role against LOGINMASTER so demoted or deactivated Admins are rejected immediately. */
+	loginmaster requireActiveAdmin(MobileUserClaims user) {
+		if (!MobileRoleGuard.hasRole(user, "Admin")) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", "Admin role is required");
+		}
+		loginmaster account = MobileReportingLine.resolveActiveAccount(currentSession(), user);
+		if (!MobileReportingLine.isActiveAdmin(account)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", "Active Admin account is required");
+		}
+		return account;
+	}
+
 	private static boolean matchesFilter(String actual, String expected) {
 		String f = trim(expected);
 		if (f.isEmpty()) {
@@ -486,8 +536,19 @@ public class MobilePmsDashboardService {
 		if (s.isEmpty() || "NA".equalsIgnoreCase(s)) {
 			return null;
 		}
+		if (s.indexOf('T') > 0) {
+			try {
+				return OffsetDateTime.parse(s).atZoneSameInstant(REPORT_ZONE).toLocalDate();
+			} catch (DateTimeParseException ignored) {
+				try {
+					return LocalDateTime.parse(s).toLocalDate();
+				} catch (DateTimeParseException ignoredLocal) {
+					// fall back to date prefix formats
+				}
+			}
+		}
 		String datePart = s.length() >= 10 ? s.substring(0, 10) : s;
-		for (DateTimeFormatter fmt : new DateTimeFormatter[] { DMY_DASH, DMY_DOT, YMD_DASH }) {
+		for (DateTimeFormatter fmt : new DateTimeFormatter[] { YMD_DASH, DMY_DOT, DMY_DASH }) {
 			try {
 				return LocalDate.parse(datePart, fmt);
 			} catch (DateTimeParseException ignored) {
@@ -495,6 +556,226 @@ public class MobilePmsDashboardService {
 			}
 		}
 		return null;
+	}
+
+	private static LocalDate parseRequiredReportDate(String rawDate, String fieldName) {
+		String trimmed = trim(rawDate);
+		if (trimmed.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_date_range",
+					fieldName + " date is required (expected YYYY-MM-DD or dd.MM.yyyy)");
+		}
+		LocalDate parsed = parseFlexibleDate(trimmed);
+		if (parsed == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_date_range",
+					"Invalid " + fieldName + " date format (expected YYYY-MM-DD or dd.MM.yyyy)");
+		}
+		return parsed;
+	}
+
+	private static String normalizeDateBy(String rawDateBy) {
+		String key = trim(rawDateBy).toLowerCase(Locale.ROOT);
+		if (key.isEmpty() || "assigndate".equals(key) || "assign_date".equals(key)) {
+			return "assignDate";
+		}
+		if ("startdate".equals(key) || "start_date".equals(key)) {
+			return "startDate";
+		}
+		if ("duedate".equals(key) || "enddate".equals(key) || "end_date".equals(key)) {
+			return "dueDate";
+		}
+		if ("updatedate".equals(key) || "taskupdatedate".equals(key)) {
+			return "updateDate";
+		}
+		throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_date_field",
+				"dateBy must be assignDate, startDate, dueDate, or updateDate");
+	}
+
+	private static String rawDateForField(DaywiseTask task, String canonicalDateBy) {
+		switch (canonicalDateBy) {
+			case "startDate":
+				return task.getSTART_DATE();
+			case "dueDate":
+				return task.getEND_DATE();
+			case "updateDate":
+				return task.getTaskUpdateDate();
+			case "assignDate":
+			default:
+				return task.getAssign_date();
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private Map<String, Object> buildTaskReport(loginmaster admin, LocalDate from, LocalDate to,
+			String reportType, String rawDateBy, String statusFilter, String developerFilter,
+			String customerFilter, Integer projectId) {
+		String canonicalDateBy = normalizeDateBy(rawDateBy);
+		String company = trim(admin.getCOMPANY());
+		TaskCompanyIndex companyIndex = TaskCompanyIndex.load(currentSession());
+		List<DaywiseTask> allTasks = currentSession()
+				.createQuery("FROM DaywiseTask ORDER BY SR_NO DESC", DaywiseTask.class)
+				.list();
+
+		LocalDate today = LocalDate.now(REPORT_ZONE);
+		int completed = 0;
+		int pending = 0;
+		int onHold = 0;
+		int overdueCount = 0;
+		List<Map<String, Object>> items = new ArrayList<>();
+
+		for (DaywiseTask task : allTasks) {
+			if (!companyIndex.belongsToCompany(task, company)) {
+				continue;
+			}
+			if (projectId != null && !Objects.equals(task.getPROJECT_ID(), projectId)) {
+				continue;
+			}
+			if (!matchesFilter(task.getSTATUS(), statusFilter)
+					|| !matchesFilter(task.getDEVELOPER_NAME(), developerFilter)
+					|| !matchesFilter(task.getCUSTOMERNAME(), customerFilter)) {
+				continue;
+			}
+			LocalDate taskDate = parseFlexibleDate(rawDateForField(task, canonicalDateBy));
+			if (taskDate == null || taskDate.isBefore(from) || taskDate.isAfter(to)) {
+				continue;
+			}
+
+			String status = trim(task.getSTATUS());
+			boolean taskOverdue = false;
+			if ("Completed".equalsIgnoreCase(status)) {
+				completed++;
+			} else if ("On Hold".equalsIgnoreCase(status) || "Hold".equalsIgnoreCase(status)) {
+				onHold++;
+			} else {
+				pending++;
+				if (isPastDue(task.getEND_DATE(), today)) {
+					overdueCount++;
+					taskOverdue = true;
+				}
+			}
+			items.add(toReportTaskMap(task, canonicalDateBy, taskDate, taskOverdue));
+		}
+
+		Map<String, Object> summary = new LinkedHashMap<>();
+		summary.put("total", items.size());
+		summary.put("pending", pending);
+		summary.put("completed", completed);
+		summary.put("onHold", onHold);
+		summary.put("overdue", overdueCount);
+
+		Map<String, Object> report = new LinkedHashMap<>();
+		report.put("reportType", reportType);
+		report.put("company", company);
+		report.put("dateBy", canonicalDateBy);
+		report.put("from", from.toString());
+		report.put("to", to.toString());
+		report.put("total", items.size());
+		report.put("summary", summary);
+		report.put("items", items);
+		return report;
+	}
+
+	private static Map<String, Object> toReportTaskMap(DaywiseTask t, String dateBy,
+			LocalDate matchedDate, boolean overdue) {
+		Map<String, Object> map = toTaskSummaryMap(t);
+		map.put("projectId", t.getPROJECT_ID());
+		map.put("assignBy", nonEmptyOr(t.getASSIGNBY(), "NA"));
+		map.put("assignDate", nonEmptyOr(t.getAssign_date(), ""));
+		map.put("taskUpdateDate", nonEmptyOr(t.getTaskUpdateDate(), ""));
+		map.put("priority", nonEmptyOr(t.getPRIORITY(), "NA"));
+		map.put("remark", nonEmptyOr(t.getREMARK(), ""));
+		map.put("matchedDateField", dateBy);
+		map.put("matchedDate", matchedDate.toString());
+		map.put("overdue", overdue);
+		return map;
+	}
+
+	private static final class TaskCompanyIndex {
+		private static final String AMBIGUOUS = "\u0000AMBIGUOUS";
+		private final Map<Integer, String> taskCompanyById;
+		private final Map<Integer, String> projectCompanyById;
+		private final Map<Integer, String> projectSubmitterById;
+		private final Map<String, String> companyByFullName;
+
+		private TaskCompanyIndex(Map<Integer, String> taskCompanyById,
+				Map<Integer, String> projectCompanyById,
+				Map<Integer, String> projectSubmitterById,
+				Map<String, String> companyByFullName) {
+			this.taskCompanyById = taskCompanyById;
+			this.projectCompanyById = projectCompanyById;
+			this.projectSubmitterById = projectSubmitterById;
+			this.companyByFullName = companyByFullName;
+		}
+
+		static TaskCompanyIndex load(Session session) {
+			Map<Integer, String> taskMap = new HashMap<>();
+			for (MobileTaskApiState state : session.createQuery("FROM MobileTaskApiState", MobileTaskApiState.class).list()) {
+				String company = trim(state.getCompany());
+				if (!company.isEmpty()) {
+					taskMap.put(state.getTaskSrNo(), company);
+				}
+			}
+			Map<Integer, String> projCompanyMap = new HashMap<>();
+			for (MobileProjectApiState state : session.createQuery("FROM MobileProjectApiState", MobileProjectApiState.class).list()) {
+				String company = trim(state.getCompany());
+				if (!company.isEmpty()) {
+					projCompanyMap.put(state.getProjectSrNo(), company);
+				}
+			}
+			Map<Integer, String> projSubmitterMap = new HashMap<>();
+			for (ProjectData project : session.createQuery("FROM ProjectData", ProjectData.class).list()) {
+				String submittedBy = trim(project.getSUBMITTEDBY());
+				if (!submittedBy.isEmpty()) {
+					projSubmitterMap.put(project.getSR_NO(), submittedBy);
+				}
+			}
+			Map<String, String> employeeCompanyMap = new HashMap<>();
+			for (loginmaster user : session.createQuery("FROM loginmaster", loginmaster.class).list()) {
+				String fullNameKey = trim(user.getFULL_NAME()).toLowerCase(Locale.ROOT);
+				String company = trim(user.getCOMPANY());
+				if (fullNameKey.isEmpty() || company.isEmpty()) {
+					continue;
+				}
+				employeeCompanyMap.merge(fullNameKey, company,
+						(existing, incoming) -> existing.equalsIgnoreCase(incoming) ? existing : AMBIGUOUS);
+			}
+			return new TaskCompanyIndex(taskMap, projCompanyMap, projSubmitterMap, employeeCompanyMap);
+		}
+
+		boolean belongsToCompany(DaywiseTask task, String company) {
+			if (company.isEmpty()) {
+				return false;
+			}
+			String mapped = taskCompanyById.get(task.getSR_NO());
+			if (mapped != null) {
+				return company.equalsIgnoreCase(mapped);
+			}
+			Integer projectId = task.getPROJECT_ID();
+			if (projectId != null) {
+				String projectCompany = projectCompanyById.get(projectId);
+				if (projectCompany != null) {
+					return company.equalsIgnoreCase(projectCompany);
+				}
+				String submitterCompany = uniqueEmployeeCompany(projectSubmitterById.get(projectId));
+				if (!submitterCompany.isEmpty()) {
+					return company.equalsIgnoreCase(submitterCompany);
+				}
+			}
+			String devCompany = uniqueEmployeeCompany(task.getDEVELOPER_NAME());
+			String assignerCompany = uniqueEmployeeCompany(task.getASSIGNBY());
+			if (!devCompany.isEmpty() && !assignerCompany.isEmpty() && !devCompany.equalsIgnoreCase(assignerCompany)) {
+				return false;
+			}
+			return company.equalsIgnoreCase(devCompany) || company.equalsIgnoreCase(assignerCompany);
+		}
+
+		private String uniqueEmployeeCompany(String fullName) {
+			String key = trim(fullName).toLowerCase(Locale.ROOT);
+			if (key.isEmpty()) {
+				return "";
+			}
+			String mapped = companyByFullName.get(key);
+			return mapped == null || AMBIGUOUS.equals(mapped) ? "" : mapped;
+		}
 	}
 
 	private static void increment(Map<String, Integer> map, String key) {

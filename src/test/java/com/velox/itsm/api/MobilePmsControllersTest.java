@@ -324,4 +324,54 @@ class MobilePmsControllersTest {
 				.andExpect(jsonPath("$.status").value("success"))
 				.andExpect(jsonPath("$.data.reviseDateStatus").value("Pending for approval"));
 	}
+
+	@Test
+	void pmsTaskReportsRequireAdminAndForwardFilters() throws Exception {
+		Map<String, Object> todayReport = new LinkedHashMap<>();
+		todayReport.put("reportType", "today");
+		todayReport.put("total", 3);
+		when(dashboardService.getTodayTaskReport(any(), eq("assignDate"), eq("Pending"), eq("Ravi"), eq("Acme"), eq(4)))
+				.thenReturn(todayReport);
+
+		mockMvc.perform(get("/api/mobile/pms/reports/today")
+				.param("dateBy", "assignDate")
+				.param("status", "Pending")
+				.param("developer", "Ravi")
+				.param("customer", "Acme")
+				.param("projectId", "4")
+				.header("Authorization", tokenFor("admin1", "Admin")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status").value("success"))
+				.andExpect(jsonPath("$.data.reportType").value("today"))
+				.andExpect(jsonPath("$.data.total").value(3));
+
+		mockMvc.perform(get("/api/mobile/pms/reports/today")
+				.header("Authorization", tokenFor("md1", "MD")))
+				.andExpect(status().isForbidden());
+
+		Map<String, Object> rangeReport = new LinkedHashMap<>();
+		rangeReport.put("reportType", "date-range");
+		rangeReport.put("from", "2026-12-01");
+		rangeReport.put("to", "2026-12-17");
+		rangeReport.put("total", 5);
+		when(dashboardService.getDateRangeTaskReport(any(), eq("2026-12-01"), eq("2026-12-17"),
+				eq("dueDate"), eq(null), eq(null), eq(null), eq(null)))
+				.thenReturn(rangeReport);
+
+		mockMvc.perform(get("/api/mobile/pms/reports/date-range")
+				.param("from", "2026-12-01")
+				.param("to", "2026-12-17")
+				.param("dateBy", "dueDate")
+				.header("Authorization", tokenFor("admin1", "Admin")))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status").value("success"))
+				.andExpect(jsonPath("$.data.reportType").value("date-range"))
+				.andExpect(jsonPath("$.data.total").value(5));
+
+		mockMvc.perform(get("/api/mobile/pms/reports/date-range")
+				.param("from", "2026-12-01")
+				.param("to", "2026-12-17")
+				.header("Authorization", tokenFor("dev1", "Developer")))
+				.andExpect(status().isForbidden());
+	}
 }

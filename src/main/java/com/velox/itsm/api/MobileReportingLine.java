@@ -3,6 +3,8 @@ package com.velox.itsm.api;
 import java.util.List;
 import java.util.Locale;
 
+import org.hibernate.Session;
+
 import com.velox.itsm.model.loginmaster;
 
 final class MobileReportingLine {
@@ -31,6 +33,38 @@ final class MobileReportingLine {
 
 	static boolean isActive(loginmaster employee) {
 		return employee != null && isActiveStatus(employee.getACTIVE_STATUS());
+	}
+
+	/** Resolve the single active LOGINMASTER account matching the caller's username and company. */
+	static loginmaster resolveActiveAccount(Session session, MobileUserClaims claims) {
+		if (session == null || claims == null) {
+			return null;
+		}
+		String username = claims.getUsername() == null ? "" : claims.getUsername().trim();
+		String company = claims.getCompany() == null ? "" : claims.getCompany().trim();
+		if (username.isEmpty() || company.isEmpty()) {
+			return null;
+		}
+		List<loginmaster> rows = session.createQuery(
+				"FROM loginmaster WHERE LOWER(USERNAME) = LOWER(:username) "
+						+ "AND LOWER(COMPANY) = LOWER(:company) ORDER BY LOGINID ASC",
+				loginmaster.class)
+				.setParameter("username", username)
+				.setParameter("company", company)
+				.setMaxResults(2)
+				.list();
+		if (rows.size() != 1) {
+			return null;
+		}
+		loginmaster account = rows.get(0);
+		return isActive(account) ? account : null;
+	}
+
+	/** Return true only when the account is active and holds the Admin role. */
+	static boolean isActiveAdmin(loginmaster account) {
+		return isActive(account)
+				&& account.getROLE_TYPE() != null
+				&& "Admin".equalsIgnoreCase(account.getROLE_TYPE().trim());
 	}
 
 	static boolean isActiveStatus(String value) {
