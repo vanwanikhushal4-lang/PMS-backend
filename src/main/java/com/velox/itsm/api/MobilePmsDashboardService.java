@@ -40,6 +40,7 @@ import com.velox.itsm.model.MobileProjectApiState;
 import com.velox.itsm.model.MobileTaskApiState;
 import com.velox.itsm.model.ProjectData;
 import com.velox.itsm.model.TeamFeedback;
+import com.velox.itsm.model.TlMaster;
 import com.velox.itsm.model.loginmaster;
 
 /**
@@ -55,7 +56,7 @@ public class MobilePmsDashboardService {
 	private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Kolkata");
 	private static final long MAX_REPORT_RANGE_DAYS = 366L;
 	private static final Set<String> ACTIVE_TASK_STATUSES = Set.of(
-			"in progress", "work in progress", "wip", "ongoing", "started");
+			"pending", "open", "in progress", "work in progress", "wip", "ongoing", "started");
 	private static final Set<String> PAUSED_OR_CANCELLED_TASK_STATUSES = Set.of(
 			"on hold", "hold", "cancelled", "canceled");
 	private static final List<DateTimeFormatter> LOCAL_DEADLINE_TIMES = List.of(
@@ -528,6 +529,8 @@ public class MobilePmsDashboardService {
 			if (!name.isEmpty()) loginIdByName.merge(name, person.getLOGINID(), (first, second) -> -1);
 		}
 		TaskCompanyIndex companies = TaskCompanyIndex.load(session);
+		chart.addLegacyTeams(session.createQuery("FROM TlMaster", TlMaster.class).list(),
+				companies.uniqueActivePeople(company));
 		Instant now = Instant.now();
 
 		// Reuse the company ownership evidence behind Today and Date Range before counting a task.
@@ -777,15 +780,20 @@ public class MobilePmsDashboardService {
 		private final Map<Integer, String> projectCompanyById;
 		private final Map<Integer, String> projectSubmitterById;
 		private final Map<String, String> companyByFullName;
+		private final Map<String, loginmaster> uniquePersonByFullName;
+		private final Set<String> ambiguousNames;
 
 		private TaskCompanyIndex(Map<Integer, MobileTaskApiState> taskById,
 				Map<Integer, String> projectCompanyById,
 				Map<Integer, String> projectSubmitterById,
-				Map<String, String> companyByFullName) {
+				Map<String, String> companyByFullName,
+				Map<String, loginmaster> uniquePersonByFullName, Set<String> ambiguousNames) {
 			this.taskById = taskById;
 			this.projectCompanyById = projectCompanyById;
 			this.projectSubmitterById = projectSubmitterById;
 			this.companyByFullName = companyByFullName;
+			this.uniquePersonByFullName = uniquePersonByFullName;
+			this.ambiguousNames = ambiguousNames;
 		}
 
 		static TaskCompanyIndex load(Session session) {
@@ -811,6 +819,8 @@ public class MobilePmsDashboardService {
 				}
 			}
 			Map<String, String> employeeCompanyMap = new HashMap<>();
+			Map<String, loginmaster> uniquePeople = new HashMap<>();
+			Set<String> ambiguous = new java.util.HashSet<>();
 			for (loginmaster user : session.createQuery("FROM loginmaster", loginmaster.class).list()) {
 				String fullNameKey = trim(user.getFULL_NAME()).toLowerCase(Locale.ROOT);
 				String company = trim(user.getCOMPANY());
@@ -819,8 +829,19 @@ public class MobilePmsDashboardService {
 				}
 				employeeCompanyMap.merge(fullNameKey, company,
 						(existing, incoming) -> existing.equalsIgnoreCase(incoming) ? existing : AMBIGUOUS);
+				String name = MobileTaskChart.chartName(user.getFULL_NAME());
+				if (!name.isEmpty() && uniquePeople.putIfAbsent(name, user) != null) ambiguous.add(name);
 			}
-			return new TaskCompanyIndex(taskMap, projCompanyMap, projSubmitterMap, employeeCompanyMap);
+			return new TaskCompanyIndex(taskMap, projCompanyMap, projSubmitterMap, employeeCompanyMap, uniquePeople, ambiguous);
+		}
+
+		Map<String, Integer> uniqueActivePeople(String company) {
+			Map<String, Integer> result = new HashMap<>();
+			uniquePersonByFullName.forEach((name, person) -> {
+				if (!ambiguousNames.contains(name) && MobileReportingLine.isActive(person)
+						&& company.equalsIgnoreCase(trim(person.getCOMPANY()))) result.put(name, person.getLOGINID());
+			});
+			return result;
 		}
 
 		boolean belongsToCompany(DaywiseTask task, String company) {

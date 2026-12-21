@@ -34,6 +34,7 @@ import com.velox.itsm.model.MobileProjectApiState;
 import com.velox.itsm.model.MobileTaskApiState;
 import com.velox.itsm.model.ProjectData;
 import com.velox.itsm.model.TeamFeedback;
+import com.velox.itsm.model.TlMaster;
 import com.velox.itsm.model.loginmaster;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -64,7 +65,7 @@ class MobilePmsTaskReportTest {
 		builder.setProperty("hibernate.hbm2ddl.auto", "create-drop");
 		builder.addAnnotatedClasses(loginmaster.class, DaywiseTask.class, MobileTaskApiState.class,
 				MobileProjectApiState.class, ProjectData.class, AssignTaskDetails.class,
-				TeamFeedback.class, ClientFeedback.class);
+				TeamFeedback.class, ClientFeedback.class, TlMaster.class);
 		sessions = builder.buildSessionFactory();
 		HibernateTransactionManager txManager = new HibernateTransactionManager(sessions);
 		txManager.afterPropertiesSet();
@@ -164,13 +165,54 @@ class MobilePmsTaskReportTest {
 	}
 
 	@Test
+	void taskChartUsesLegacyTeamMasterWhenReportingLinesAreMissing() {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE) VALUES"
+				+ " (7,'Alpha','legacy_pm','Legacy Implementer','True','Implementor'),"
+				+ " (8,'Alpha','legacy_lead','Legacy Lead','True','Developer'),"
+				+ " (9,'Alpha','legacy_dev','New Employee','True','Developer'),"
+				+ " (10,'Beta','dup','New Employee','True','Developer'),"
+				+ " (11,'Alpha','unique_dev','Other Employee','True','Developer')");
+		transactions.execute(status -> {
+			Session s = sessions.getCurrentSession();
+			TlMaster team = new TlMaster();
+			team.setSR_NO(1);
+			team.setImplementerName("Legacy Implementer");
+			team.setTeam_Leader("Legacy Lead");
+			team.setDeveloper("Other Employee");
+			s.save(team);
+			TlMaster ambiguous = new TlMaster();
+			ambiguous.setSR_NO(2);
+			ambiguous.setImplementerName("Legacy Implementer");
+			ambiguous.setTeam_Leader("Legacy Lead");
+			ambiguous.setDeveloper("New Employee");
+			s.save(ambiguous);
+			try {
+				mockMvc.perform(get("/api/mobile/pms/reports/task-chart")
+						.header("Authorization", tokenFor("admin1", "Admin", "Alpha")))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.data.people.length()").value(5))
+						.andExpect(jsonPath("$.data.people[2].id").value(7))
+						.andExpect(jsonPath("$.data.people[2].kind").value("manager"))
+						.andExpect(jsonPath("$.data.people[3].id").value(8))
+						.andExpect(jsonPath("$.data.people[3].parentId").value(7))
+						.andExpect(jsonPath("$.data.people[4].id").value(11))
+						.andExpect(jsonPath("$.data.people[4].parentId").value(8))
+						.andExpect(jsonPath("$.data.people[4].counts.completed").value(0));
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+	}
+
+	@Test
 	void chartColorsFollowPmsStatusAndTimeOfDeadline() {
 		Instant now = Instant.parse("2026-12-21T09:00:00Z");
 		assertEquals("completed", MobilePmsDashboardService.chartStatus("Completed", "20.12.2026", now));
 		assertEquals("delayed", MobilePmsDashboardService.chartStatus("Pending", "2026-12-21T13:00:00+05:30", now));
 		assertEquals("delayed", MobilePmsDashboardService.chartStatus("In Progress", "21.12.2026 13:00", now));
 		assertEquals("inProgress", MobilePmsDashboardService.chartStatus("In Progress", "2026-12-21T16:00:00+05:30", now));
-		assertEquals("other", MobilePmsDashboardService.chartStatus("Pending", "21.12.2026", now));
+		assertEquals("inProgress", MobilePmsDashboardService.chartStatus("Pending", "21.12.2026", now));
 		assertEquals("other", MobilePmsDashboardService.chartStatus("On Hold", "20.12.2026", now));
 	}
 
