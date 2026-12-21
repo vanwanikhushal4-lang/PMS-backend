@@ -4,6 +4,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -34,6 +35,7 @@ import com.velox.itsm.model.MobileTaskApiState;
 import com.velox.itsm.model.ProjectData;
 import com.velox.itsm.model.TeamFeedback;
 import com.velox.itsm.model.loginmaster;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Verifies Admin-only today and date-range DaywiseTask report endpoints end-to-end against Hibernate/H2.
@@ -120,6 +122,56 @@ class MobilePmsTaskReportTest {
 		if (sessions != null) {
 			sessions.close();
 		}
+	}
+
+	@Test
+	void taskChartUsesCurrentAdminScopeAndIncludesPeopleWithoutTasks() {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, REPORTING_TO_MANAGER) VALUES"
+				+ " (7,'Alpha','lead1','Legacy Lead','True','Developer','Jr. Team Leader','pm1'),"
+				+ " (8,'Alpha','new_hire','Ravi Dev','True','Developer',NULL,'7')");
+		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '7' WHERE LOGINID = 4");
+		jdbc.update("UPDATE DAYWISETASK SET STATUS = 'In Progress' WHERE SR_NO = 101");
+
+		transactions.execute(status -> {
+			try {
+				String path = "/api/mobile/pms/reports/task-chart";
+				mockMvc.perform(get(path).header("Authorization", tokenFor("admin1", "Admin", "Alpha")))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.data.scope.kind").value("company"))
+						.andExpect(jsonPath("$.data.scope.viewerUsername").value("admin1"))
+						.andExpect(jsonPath("$.data.people.length()").value(4))
+						.andExpect(jsonPath("$.data.people[0].kind").value("manager"))
+						.andExpect(jsonPath("$.data.people[1].id").value(4))
+						.andExpect(jsonPath("$.data.people[1].parentId").value(7))
+						.andExpect(jsonPath("$.data.people[1].counts.completed").value(1))
+						.andExpect(jsonPath("$.data.people[1].counts.inProgress").value(1))
+						.andExpect(jsonPath("$.data.people[1].counts.delayed").value(1))
+						.andExpect(jsonPath("$.data.people[1].counts.other").value(1))
+						.andExpect(jsonPath("$.data.people[2].kind").value("lead"))
+						.andExpect(jsonPath("$.data.people[2].parentId").value(2))
+						.andExpect(jsonPath("$.data.people[3].id").value(8))
+						.andExpect(jsonPath("$.data.people[3].counts.completed").value(0))
+						.andExpect(jsonPath("$.data.unassigned.delayed").value(0));
+				mockMvc.perform(get(path).header("Authorization", tokenFor("pm1", "Project Manager", "Alpha")))
+						.andExpect(status().isForbidden());
+				mockMvc.perform(get(path).header("Authorization", tokenFor("dev1", "Admin", "Alpha")))
+						.andExpect(status().isForbidden());
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+	}
+
+	@Test
+	void chartColorsFollowPmsStatusAndTimeOfDeadline() {
+		Instant now = Instant.parse("2026-12-21T09:00:00Z");
+		assertEquals("completed", MobilePmsDashboardService.chartStatus("Completed", "20.12.2026", now));
+		assertEquals("delayed", MobilePmsDashboardService.chartStatus("Pending", "2026-12-21T13:00:00+05:30", now));
+		assertEquals("delayed", MobilePmsDashboardService.chartStatus("In Progress", "21.12.2026 13:00", now));
+		assertEquals("inProgress", MobilePmsDashboardService.chartStatus("In Progress", "2026-12-21T16:00:00+05:30", now));
+		assertEquals("other", MobilePmsDashboardService.chartStatus("Pending", "21.12.2026", now));
+		assertEquals("other", MobilePmsDashboardService.chartStatus("On Hold", "20.12.2026", now));
 	}
 
 	@Test
