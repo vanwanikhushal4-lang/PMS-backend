@@ -124,12 +124,14 @@ class MobileCapabilityServiceTest {
 				Arrays.asList("Home", "PMS", "users.team.read", "projects.team.read", "projects.staffing.manage"));
 
 		List<String> perms = transactions.execute(status -> service.resolvePermissions(pm));
-		assertEquals(Arrays.asList("Home", "PMS", "tasks.assigned-to-me"), perms);
+		assertEquals(Arrays.asList("Home", "PMS", "tasks.assigned-to-me",
+				MobileCapabilityService.CAP_PMS_REPORTS_READ), perms);
 
 		MobileCapabilityService defaultService = new MobileCapabilityService(sessions, completions);
 		List<String> defaultPerms = transactions.execute(status -> defaultService.resolvePermissions(pm));
 		assertEquals(Arrays.asList("Home", "PMS", "tasks.assigned-to-me", "users.team.read",
-				"projects.staffing.manage", "projects.team.read"), defaultPerms);
+				"projects.staffing.manage", "projects.team.read", MobileCapabilityService.CAP_PMS_REPORTS_READ),
+				defaultPerms);
 	}
 
 	@Test
@@ -173,17 +175,30 @@ class MobileCapabilityServiceTest {
 	}
 
 	@Test
-	void grantsReportCapabilityAndDashboardGuardOnlyToActiveAdmin() {
+	void grantsReportCapabilityAndDashboardGuardToAuthorizedRoles() {
 		MobileCapabilityService service = new MobileCapabilityService(sessions, completions, true, true, true);
 
 		List<String> adminPerms = transactions.execute(status -> service.resolvePermissions(
 				claims("admin1", "Nina Admin", "Admin", "Alpha", List.of("Home", "PMS"))));
 		assertTrue(adminPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
 
-		// Forged capability claim must be stripped for non-Admin and inactive Admin accounts
 		List<String> mdPerms = transactions.execute(status -> service.resolvePermissions(
-				claims("md1", "Aarav MD", "MD", "Alpha", List.of("Home", "PMS", MobileCapabilityService.CAP_PMS_REPORTS_READ))));
-		assertFalse(mdPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
+				claims("md1", "Aarav MD", "MD", "Alpha", List.of("Home", "PMS"))));
+		assertTrue(mdPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
+
+		List<String> pmPerms = transactions.execute(status -> service.resolvePermissions(
+				claims("pm1", "Aarohi PM", "Project Manager", "Alpha", List.of("Home", "PMS"))));
+		assertTrue(pmPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
+
+		List<String> leadPerms = transactions.execute(status -> service.resolvePermissions(
+				claims("lead1", "Sana Lead", "Team Lead", "Alpha", List.of("Home", "PMS"))));
+		assertTrue(leadPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
+
+		// Forged capability claim must be stripped for non-authorized roles and inactive accounts
+		List<String> devPerms = transactions.execute(status -> service.resolvePermissions(
+				claims("dev1", "Ravi Dev", "Developer", "Alpha",
+						List.of("Home", "PMS", MobileCapabilityService.CAP_PMS_REPORTS_READ))));
+		assertFalse(devPerms.contains(MobileCapabilityService.CAP_PMS_REPORTS_READ));
 
 		List<String> inactiveAdminPerms = transactions.execute(status -> service.resolvePermissions(
 				claims("admin_inactive", "Old Admin", "Admin", "Alpha",
@@ -192,18 +207,30 @@ class MobileCapabilityServiceTest {
 
 		MobilePmsDashboardService dashboardService = new MobilePmsDashboardService(sessions);
 		transactions.execute(status -> {
-			loginmaster resolved = dashboardService.requireActiveAdmin(
-					claims("admin1", "Nina Admin", "Admin", "Alpha", List.of("Home")));
-			assertEquals(7, resolved.getLOGINID());
+			assertEquals(7, dashboardService.requireActiveReportViewer(
+					claims("admin1", "Nina Admin", "Admin", "Alpha", List.of("Home"))).getLOGINID());
+			assertEquals(1, dashboardService.requireActiveReportViewer(
+					claims("md1", "Aarav MD", "MD", "Alpha", List.of("Home"))).getLOGINID());
+			assertEquals(2, dashboardService.requireActiveReportViewer(
+					claims("pm1", "Aarohi PM", "Project Manager", "Alpha", List.of("Home"))).getLOGINID());
+			assertEquals(3, dashboardService.requireActiveReportViewer(
+					claims("lead1", "Sana Lead", "Team Lead", "Alpha", List.of("Home"))).getLOGINID());
 
-			MobileApiException nonAdminEx = org.junit.jupiter.api.Assertions.assertThrows(
+			MobileApiException devEx = org.junit.jupiter.api.Assertions.assertThrows(
 					MobileApiException.class,
-					() -> dashboardService.requireActiveAdmin(claims("md1", "Aarav MD", "MD", "Alpha", List.of("Home"))));
-			assertEquals(403, nonAdminEx.getStatus().value());
+					() -> dashboardService.requireActiveReportViewer(
+							claims("dev1", "Ravi Dev", "Developer", "Alpha", List.of("Home"))));
+			assertEquals(403, devEx.getStatus().value());
+
+			MobileApiException demotedEx = org.junit.jupiter.api.Assertions.assertThrows(
+					MobileApiException.class,
+					() -> dashboardService.requireActiveReportViewer(
+							claims("dev1", "Ravi Dev", "MD", "Alpha", List.of("Home"))));
+			assertEquals(403, demotedEx.getStatus().value());
 
 			MobileApiException inactiveEx = org.junit.jupiter.api.Assertions.assertThrows(
 					MobileApiException.class,
-					() -> dashboardService.requireActiveAdmin(
+					() -> dashboardService.requireActiveReportViewer(
 							claims("admin_inactive", "Old Admin", "Admin", "Alpha", List.of("Home"))));
 			assertEquals(403, inactiveEx.getStatus().value());
 			return null;
@@ -252,7 +279,8 @@ class MobileCapabilityServiceTest {
 						.andExpect(jsonPath("$.permissions[1]").value("PMS"))
 						.andExpect(jsonPath("$.permissions[2]").value("tasks.assigned-to-me"))
 						.andExpect(jsonPath("$.permissions[3]").value("users.team.read"))
-						.andExpect(jsonPath("$.permissions[4]").value("projects.team.read"));
+						.andExpect(jsonPath("$.permissions[4]").value("projects.team.read"))
+						.andExpect(jsonPath("$.permissions[5]").value("pms.reports.read"));
 
 				String token = jwtService.generateToken(claims(
 						"lead1", "Sana Lead", "Team Lead", "Alpha", Arrays.asList("Home", "PMS")));
@@ -263,7 +291,8 @@ class MobileCapabilityServiceTest {
 						.andExpect(jsonPath("$.permissions[1]").value("PMS"))
 						.andExpect(jsonPath("$.permissions[2]").value("tasks.assigned-to-me"))
 						.andExpect(jsonPath("$.permissions[3]").value("users.team.read"))
-						.andExpect(jsonPath("$.permissions[4]").value("projects.team.read"));
+						.andExpect(jsonPath("$.permissions[4]").value("projects.team.read"))
+						.andExpect(jsonPath("$.permissions[5]").value("pms.reports.read"));
 
 				mockMvc.perform(post("/api/mobile/auth/logout")
 						.header("Authorization", "Bearer " + token))

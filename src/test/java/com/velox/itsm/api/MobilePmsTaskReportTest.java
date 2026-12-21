@@ -36,7 +36,8 @@ import com.velox.itsm.model.TeamFeedback;
 import com.velox.itsm.model.loginmaster;
 
 /**
- * Verifies Admin-only today and date-range DaywiseTask report endpoints end-to-end against Hibernate/H2.
+ * Verifies today and date-range DaywiseTask report endpoints for Admin, MD, Project Manager, and Team Lead
+ * end-to-end against Hibernate/H2.
  */
 class MobilePmsTaskReportTest {
 
@@ -89,7 +90,10 @@ class MobilePmsTaskReportTest {
 				+ " (3,'Alpha','admin_off','Old Admin','False','Admin'),"
 				+ " (4,'Alpha','dev1','Ravi Dev','True','Developer'),"
 				+ " (5,'Beta','beta_admin','Beta Admin','True','Admin'),"
-				+ " (6,'Beta','beta_dev','Beta Dev','True','Developer')");
+				+ " (6,'Beta','beta_dev','Beta Dev','True','Developer'),"
+				+ " (7,'Alpha','md1','Aarav MD','True','MD'),"
+				+ " (8,'Alpha','lead1','Sana Lead','True','Team Lead'),"
+				+ " (9,'Alpha','lead_off','Old Lead','False','Team Lead')");
 
 		transactions.execute(status -> {
 			Session s = sessions.getCurrentSession();
@@ -147,6 +151,22 @@ class MobilePmsTaskReportTest {
 						.andExpect(status().isOk())
 						.andExpect(jsonPath("$.data.total").value(1))
 						.andExpect(jsonPath("$.data.items[0].id").value(101));
+
+				for (String[] viewer : new String[][] {
+						{ "md1", "MD" },
+						{ "pm1", "Project Manager" },
+						{ "lead1", "Team Lead" }
+				}) {
+					mockMvc.perform(get("/api/mobile/pms/reports/today")
+							.param("dateBy", "assignDate")
+							.header("Authorization", tokenFor(viewer[0], viewer[1], "Alpha")))
+							.andExpect(status().isOk())
+							.andExpect(jsonPath("$.status").value("success"))
+							.andExpect(jsonPath("$.data.reportType").value("today"))
+							.andExpect(jsonPath("$.data.total").value(2))
+							.andExpect(jsonPath("$.data.items[0].id").value(102))
+							.andExpect(jsonPath("$.data.items[1].id").value(101));
+				}
 			} catch (Exception ex) {
 				throw new RuntimeException(ex);
 			}
@@ -169,6 +189,22 @@ class MobilePmsTaskReportTest {
 						.andExpect(jsonPath("$.data.items[0].id").value(103))
 						.andExpect(jsonPath("$.data.items[1].id").value(102))
 						.andExpect(jsonPath("$.data.items[2].id").value(101));
+
+				for (String[] viewer : new String[][] {
+						{ "md1", "MD" },
+						{ "pm1", "Project Manager" },
+						{ "lead1", "Team Lead" }
+				}) {
+					mockMvc.perform(get("/api/mobile/pms/reports/date-range")
+							.param("from", today.minusDays(4).toString())
+							.param("to", today.toString())
+							.param("dateBy", "assignDate")
+							.header("Authorization", tokenFor(viewer[0], viewer[1], "Alpha")))
+							.andExpect(status().isOk())
+							.andExpect(jsonPath("$.data.reportType").value("date-range"))
+							.andExpect(jsonPath("$.data.total").value(3))
+							.andExpect(jsonPath("$.data.items[0].id").value(103));
+				}
 
 				// dueDate converts 20:00Z on (today-2) to (today-1) in Asia/Kolkata
 				mockMvc.perform(get("/api/mobile/pms/reports/date-range")
@@ -207,11 +243,11 @@ class MobilePmsTaskReportTest {
 	}
 
 	@Test
-	void blocksNonAdminInactiveAdminAndDemotedAdminWith403() {
+	void blocksUnauthorizedRolesInactiveAndDemotedAccountsWith403() {
 		transactions.execute(status -> {
 			try {
 				mockMvc.perform(get("/api/mobile/pms/reports/today")
-						.header("Authorization", tokenFor("pm1", "Project Manager", "Alpha")))
+						.header("Authorization", tokenFor("dev1", "Developer", "Alpha")))
 						.andExpect(status().isForbidden());
 
 				mockMvc.perform(get("/api/mobile/pms/reports/date-range")
@@ -220,7 +256,11 @@ class MobilePmsTaskReportTest {
 						.header("Authorization", tokenFor("admin_off", "Admin", "Alpha")))
 						.andExpect(status().isForbidden());
 
-				// Even if an older token claims Admin, demoting ROLE_TYPE in LOGINMASTER blocks access immediately
+				mockMvc.perform(get("/api/mobile/pms/reports/today")
+						.header("Authorization", tokenFor("lead_off", "Team Lead", "Alpha")))
+						.andExpect(status().isForbidden());
+
+				// Even if an older token claims Admin or MD, demoting ROLE_TYPE in LOGINMASTER blocks access immediately
 				mockMvc.perform(get("/api/mobile/pms/reports/today")
 						.header("Authorization", tokenFor("dev1", "Admin", "Alpha")))
 						.andExpect(status().isForbidden());

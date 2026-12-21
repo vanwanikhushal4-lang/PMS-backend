@@ -9659,7 +9659,7 @@
                                                   }
                                   },
                                   {
-                                      "name":  "GET /reports/today (Admin Only)",
+                                      "name":  "GET /reports/today (Admin / MD / PM / Team Lead)",
                                       "request":  {
                                                       "method":  "GET",
                                                       "header":  [
@@ -9709,11 +9709,11 @@
                                                                    "mode":  "raw",
                                                                    "raw":  ""
                                                                },
-                                                      "description":  "Admin-only current date DaywiseTask report."
+                                                      "description":  "Current date DaywiseTask report for Admin, MD, Project Manager, and Team Lead."
                                                   }
                                   },
                                   {
-                                      "name":  "GET /reports/date-range (Admin Only)",
+                                      "name":  "GET /reports/date-range (Admin / MD / PM / Team Lead)",
                                       "request":  {
                                                       "method":  "GET",
                                                       "header":  [
@@ -9771,7 +9771,7 @@
                                                                    "mode":  "raw",
                                                                    "raw":  ""
                                                                },
-                                                      "description":  "Admin-only date-range DaywiseTask report."
+                                                      "description":  "Date-range DaywiseTask report for Admin, MD, Project Manager, and Team Lead."
                                                   }
                                   },
                                   {

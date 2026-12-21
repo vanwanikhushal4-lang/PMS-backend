@@ -326,27 +326,34 @@ class MobilePmsControllersTest {
 	}
 
 	@Test
-	void pmsTaskReportsRequireAdminAndForwardFilters() throws Exception {
+	void pmsTaskReportsAllowAdminMdPmAndTeamLeadAndBlockOthers() throws Exception {
 		Map<String, Object> todayReport = new LinkedHashMap<>();
 		todayReport.put("reportType", "today");
 		todayReport.put("total", 3);
 		when(dashboardService.getTodayTaskReport(any(), eq("assignDate"), eq("Pending"), eq("Ravi"), eq("Acme"), eq(4)))
 				.thenReturn(todayReport);
 
-		mockMvc.perform(get("/api/mobile/pms/reports/today")
-				.param("dateBy", "assignDate")
-				.param("status", "Pending")
-				.param("developer", "Ravi")
-				.param("customer", "Acme")
-				.param("projectId", "4")
-				.header("Authorization", tokenFor("admin1", "Admin")))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.status").value("success"))
-				.andExpect(jsonPath("$.data.reportType").value("today"))
-				.andExpect(jsonPath("$.data.total").value(3));
+		for (String[] caller : new String[][] {
+				{ "admin1", "Admin" },
+				{ "md1", "MD" },
+				{ "pm1", "Project Manager" },
+				{ "lead1", "Team Lead" }
+		}) {
+			mockMvc.perform(get("/api/mobile/pms/reports/today")
+					.param("dateBy", "assignDate")
+					.param("status", "Pending")
+					.param("developer", "Ravi")
+					.param("customer", "Acme")
+					.param("projectId", "4")
+					.header("Authorization", tokenFor(caller[0], caller[1])))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.status").value("success"))
+					.andExpect(jsonPath("$.data.reportType").value("today"))
+					.andExpect(jsonPath("$.data.total").value(3));
+		}
 
 		mockMvc.perform(get("/api/mobile/pms/reports/today")
-				.header("Authorization", tokenFor("md1", "MD")))
+				.header("Authorization", tokenFor("dev1", "Developer")))
 				.andExpect(status().isForbidden());
 
 		Map<String, Object> rangeReport = new LinkedHashMap<>();
@@ -358,15 +365,22 @@ class MobilePmsControllersTest {
 				eq("dueDate"), eq(null), eq(null), eq(null), eq(null)))
 				.thenReturn(rangeReport);
 
-		mockMvc.perform(get("/api/mobile/pms/reports/date-range")
-				.param("from", "2026-12-01")
-				.param("to", "2026-12-17")
-				.param("dateBy", "dueDate")
-				.header("Authorization", tokenFor("admin1", "Admin")))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.status").value("success"))
-				.andExpect(jsonPath("$.data.reportType").value("date-range"))
-				.andExpect(jsonPath("$.data.total").value(5));
+		for (String[] caller : new String[][] {
+				{ "admin1", "Admin" },
+				{ "md1", "MD" },
+				{ "pm1", "Project Manager" },
+				{ "lead1", "Team Lead" }
+		}) {
+			mockMvc.perform(get("/api/mobile/pms/reports/date-range")
+					.param("from", "2026-12-01")
+					.param("to", "2026-12-17")
+					.param("dateBy", "dueDate")
+					.header("Authorization", tokenFor(caller[0], caller[1])))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.status").value("success"))
+					.andExpect(jsonPath("$.data.reportType").value("date-range"))
+					.andExpect(jsonPath("$.data.total").value(5));
+		}
 
 		mockMvc.perform(get("/api/mobile/pms/reports/date-range")
 				.param("from", "2026-12-01")

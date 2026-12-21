@@ -167,6 +167,10 @@ public class MobileOverdueNotificationService {
 		if (overdueHours >= 72) {
 			createInAppEvent(task, due, deadlineKey, company, "MD", resolveUniqueRole("MD", company), now);
 		}
+		if (completions != null && overdueHours >= 24) {
+			currentSession().flush();
+			completions.markAdminEscalated(task.getSR_NO(), now.atOffset(ZoneOffset.UTC).toString());
+		}
 	}
 
 	private String effectiveDeadlineKey(DaywiseTask task, LocalDateTime due) {

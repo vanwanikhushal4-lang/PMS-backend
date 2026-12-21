@@ -947,6 +947,60 @@ class MobileTaskCompletionTest {
 				"SELECT trigger_action FROM mobile_task_completion_reviewer_audit WHERE task_id = 53", String.class));
 	}
 
+	@Test
+	void overduePast24HoursOrDateOnlyDeadlineRequiresProjectManagerEvenWithoutBackgroundScan() {
+		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '2' WHERE LOGINID = 1");
+		int projectId = createTestProject("2");
+
+		// 1) Overdue by 25 hours without running overdue scanner: Team Lead cannot complete; PM must approve
+		String due25HoursAgo = Instant.now().minus(25, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS).toString();
+		Map<String, Object> created25h = inTransaction(() -> pms.createTask(
+				taskRequest(projectId, "1", null, due25HoursAgo, "Overdue 25h"), manager, "overdue-25h"));
+		int task25hId = ((Number) created25h.get("id")).intValue();
+		assertEquals(true, completion(pmsDetail(task25hId, developer)).get("managerRequired"));
+
+		Map<String, Object> sub25h = advance(task25hId, "0", "sub-25h", "submit", null, developer);
+		assertEquals("LEAD_REVIEW", sub25h.get("stage"));
+		assertEquals(true, sub25h.get("managerRequired"));
+
+		Map<String, Object> lead25h = advance(task25hId, "1", "lead-25h", "approve", null, lead);
+		assertEquals("MANAGER_REVIEW", lead25h.get("stage"));
+		assertEquals("Pending", status(task25hId));
+		assertEquals(task25hId, reviewItems(manager).get(0).get("id"));
+
+		Map<String, Object> pm25h = advance(task25hId, "2", "pm-25h", "approve", null, manager);
+		assertEquals("COMPLETED", pm25h.get("stage"));
+		assertEquals("Completed", status(task25hId));
+
+		// 2) Standalone task with dd-MM-yyyy deadline 5 days ago, already in LEAD_REVIEW when overdue triggers
+		String dmyDeadline = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(5)
+				.format(java.time.format.DateTimeFormatter.ofPattern("dd-MM-yyyy"));
+		MobileCreateTaskRequest dmyReq = standaloneRequest("1", "2", "Overdue DMY");
+		dmyReq.setManagerId("3");
+		dmyReq.setEndDate(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).plusDays(5)
+				.format(java.time.format.DateTimeFormatter.ofPattern("dd-MM-yyyy")));
+		Map<String, Object> createdDmy = inTransaction(() -> pms.createTask(dmyReq, manager, "overdue-dmy"));
+		int taskDmyId = ((Number) createdDmy.get("id")).intValue();
+
+		assertEquals("LEAD_REVIEW", advance(taskDmyId, "0", "sub-dmy", "submit", null, developer).get("stage"));
+		// Deadline passes by > 24h while waiting in LEAD_REVIEW
+		inTransaction(() -> {
+			DaywiseTask t = sessions.getCurrentSession().get(DaywiseTask.class, taskDmyId);
+			t.setEND_DATE(dmyDeadline);
+			sessions.getCurrentSession().update(t);
+			return null;
+		});
+		assertEquals(true, completion(pmsDetail(taskDmyId, lead)).get("managerRequired"));
+
+		Map<String, Object> leadDmy = advance(taskDmyId, "1", "lead-dmy", "approve", null, lead);
+		assertEquals("MANAGER_REVIEW", leadDmy.get("stage"));
+		assertEquals("Pending", status(taskDmyId));
+
+		Map<String, Object> pmDmy = advance(taskDmyId, "2", "pm-dmy", "approve", null, manager);
+		assertEquals("COMPLETED", pmDmy.get("stage"));
+		assertEquals("Completed", status(taskDmyId));
+	}
+
 	private int createTestProject(String teamLeadId) {
 		MobileCreateProjectRequest req = new MobileCreateProjectRequest();
 		req.setProjectName("Completion Project");

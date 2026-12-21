@@ -228,20 +228,20 @@ public class MobilePmsDashboardService {
 		return out;
 	}
 
-	/** Admin-only current-date task report backed by DaywiseTask. */
+	/** Current-date task report for Admin, MD, Project Manager, and Team Lead backed by DaywiseTask. */
 	@Transactional(readOnly = true)
 	public Map<String, Object> getTodayTaskReport(MobileUserClaims user, String dateBy,
 			String status, String developer, String customer, Integer projectId) {
-		loginmaster admin = requireActiveAdmin(user);
+		loginmaster viewer = requireActiveReportViewer(user);
 		LocalDate today = LocalDate.now(REPORT_ZONE);
-		return buildTaskReport(admin, today, today, "today", dateBy, status, developer, customer, projectId);
+		return buildTaskReport(viewer, today, today, "today", dateBy, status, developer, customer, projectId);
 	}
 
-	/** Admin-only date-range task report backed by DaywiseTask. */
+	/** Date-range task report for Admin, MD, Project Manager, and Team Lead backed by DaywiseTask. */
 	@Transactional(readOnly = true)
 	public Map<String, Object> getDateRangeTaskReport(MobileUserClaims user, String fromRaw, String toRaw,
 			String dateBy, String status, String developer, String customer, Integer projectId) {
-		loginmaster admin = requireActiveAdmin(user);
+		loginmaster viewer = requireActiveReportViewer(user);
 		LocalDate from = parseRequiredReportDate(fromRaw, "from");
 		LocalDate to = parseRequiredReportDate(toRaw, "to");
 		if (from.isAfter(to)) {
@@ -252,7 +252,7 @@ public class MobilePmsDashboardService {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_date_range",
 					"Date range must not exceed " + MAX_REPORT_RANGE_DAYS + " days");
 		}
-		return buildTaskReport(admin, from, to, "date-range", dateBy, status, developer, customer, projectId);
+		return buildTaskReport(viewer, from, to, "date-range", dateBy, status, developer, customer, projectId);
 	}
 
 	@Transactional(readOnly = true)
@@ -506,14 +506,16 @@ public class MobilePmsDashboardService {
 				|| "Implementor".equalsIgnoreCase(role);
 	}
 
-	/** Enforce active Admin role against LOGINMASTER so demoted or deactivated Admins are rejected immediately. */
-	loginmaster requireActiveAdmin(MobileUserClaims user) {
-		if (!MobileRoleGuard.hasRole(user, "Admin")) {
-			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", "Admin role is required");
+	/** Enforce active report-viewer role against LOGINMASTER so demoted or deactivated accounts are rejected immediately. */
+	loginmaster requireActiveReportViewer(MobileUserClaims user) {
+		if (user == null || !MobileReportingLine.isReportViewerRole(user.getRole())) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Admin, MD, Project Manager, or Team Lead role is required");
 		}
 		loginmaster account = MobileReportingLine.resolveActiveAccount(currentSession(), user);
-		if (!MobileReportingLine.isActiveAdmin(account)) {
-			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", "Active Admin account is required");
+		if (!MobileReportingLine.canViewPmsReports(account)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
+					"Active Admin, MD, Project Manager, or Team Lead account is required");
 		}
 		return account;
 	}
@@ -605,11 +607,11 @@ public class MobilePmsDashboardService {
 	}
 
 	@SuppressWarnings("unchecked")
-	private Map<String, Object> buildTaskReport(loginmaster admin, LocalDate from, LocalDate to,
+	private Map<String, Object> buildTaskReport(loginmaster viewer, LocalDate from, LocalDate to,
 			String reportType, String rawDateBy, String statusFilter, String developerFilter,
 			String customerFilter, Integer projectId) {
 		String canonicalDateBy = normalizeDateBy(rawDateBy);
-		String company = trim(admin.getCOMPANY());
+		String company = trim(viewer.getCOMPANY());
 		TaskCompanyIndex companyIndex = TaskCompanyIndex.load(currentSession());
 		List<DaywiseTask> allTasks = currentSession()
 				.createQuery("FROM DaywiseTask ORDER BY SR_NO DESC", DaywiseTask.class)

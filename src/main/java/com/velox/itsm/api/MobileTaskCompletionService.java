@@ -3,6 +3,13 @@ package com.velox.itsm.api;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -33,6 +40,11 @@ public class MobileTaskCompletionService {
 	static final int PAGE_SIZE = 30;
 	private static final String SCOPES = "SELECT * FROM mobile_task_completion";
 	private static final String EVENTS = "SELECT * FROM mobile_task_completion_event";
+	private static final long OVERDUE_ESCALATION_HOURS = 24L;
+	private static final ZoneId DEADLINE_ZONE = ZoneId.of("Asia/Kolkata");
+	private static final DateTimeFormatter DMY_DASH = DateTimeFormatter.ofPattern("dd-MM-yyyy");
+	private static final DateTimeFormatter DMY_DOT = DateTimeFormatter.ofPattern("dd.MM.yyyy");
+	private static final DateTimeFormatter YMD_DASH = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 	private static final RowMapper<Scope> SCOPE_ROW = (row, index) -> new Scope(row);
 	private static final RowMapper<Event> EVENT_ROW = (row, index) -> new Event(row);
 	private final JdbcTemplate jdbc;
@@ -305,7 +317,8 @@ public class MobileTaskCompletionService {
 				DecisionSource.OPERATOR_OVERRIDE.name(), "OPERATOR_DESIGNATION", operator.id, reason, decidedAt);
 		Scope updated = scope(lockedScope.taskId, false);
 		boolean managerRequired = updated.managerRequired
-				|| (updated.stage == Stage.OPEN || updated.stage == Stage.CHANGES_REQUESTED) && updated.adminEscalated;
+				|| (updated.stage == Stage.OPEN || updated.stage == Stage.CHANGES_REQUESTED || updated.stage == Stage.LEAD_REVIEW)
+						&& (updated.adminEscalated || isOverdueEscalated(task, Instant.now()));
 		return snapshot(updated, updated.stage, updated.revision, updated.attempt, managerRequired,
 				isOpen(task) && (updated.stage == Stage.OPEN || updated.stage == Stage.CHANGES_REQUESTED)
 						&& validReviewers(updated, managerRequired),
@@ -384,7 +397,8 @@ public class MobileTaskCompletionService {
 			return null;
 		}
 		boolean managerRequired = scope.managerRequired
-				|| (scope.stage == Stage.OPEN || scope.stage == Stage.CHANGES_REQUESTED) && scope.adminEscalated;
+				|| (scope.stage == Stage.OPEN || scope.stage == Stage.CHANGES_REQUESTED || scope.stage == Stage.LEAD_REVIEW)
+						&& (scope.adminEscalated || isOverdueEscalated(task, Instant.now()));
 		return snapshot(scope, scope.stage, scope.revision, scope.attempt, managerRequired,
 				isOpen(task) && canSubmit(scope, actor) && validReviewers(scope, managerRequired),
 				isOpen(task) && scope.canReview(actor));
@@ -435,7 +449,7 @@ public class MobileTaskCompletionService {
 			if (!canSubmit(scope, actor)) {
 				throw conflict("This task already has a completion submission");
 			}
-			managerRequired |= scope.adminEscalated;
+			managerRequired |= scope.adminEscalated || isOverdueEscalated(task, Instant.now());
 			if (!validReviewers(scope, managerRequired)) {
 				throw conflict("This task is missing an eligible completion reviewer");
 			}
@@ -450,6 +464,7 @@ public class MobileTaskCompletionService {
 				target = Stage.CHANGES_REQUESTED;
 				eventKind = "returned";
 			} else if (scope.stage == Stage.LEAD_REVIEW) {
+				managerRequired |= scope.adminEscalated || isOverdueEscalated(task, Instant.now());
 				if (managerRequired && !validReviewers(scope, true)) {
 					throw conflict("This task is missing an eligible Reporting Manager");
 				}
@@ -663,6 +678,53 @@ public class MobileTaskCompletionService {
 
 	private static boolean canSubmit(Scope scope, Actor actor) {
 		return actor.id == scope.assigneeId && (scope.stage == Stage.OPEN || scope.stage == Stage.CHANGES_REQUESTED);
+	}
+
+	static boolean isOverdueEscalated(DaywiseTask task, Instant now) {
+		if (task == null) {
+			return false;
+		}
+		Instant deadline = parseDeadlineInstant(task.getEND_DATE());
+		if (deadline == null) {
+			return false;
+		}
+		Instant effectiveNow = now == null ? Instant.now() : now;
+		return !effectiveNow.isBefore(deadline.plus(OVERDUE_ESCALATION_HOURS, ChronoUnit.HOURS));
+	}
+
+	private static Instant parseDeadlineInstant(String raw) {
+		if (raw == null) {
+			return null;
+		}
+		String trimmed = raw.trim();
+		if (trimmed.isEmpty() || "NA".equalsIgnoreCase(trimmed)) {
+			return null;
+		}
+		if (trimmed.indexOf('T') > 0) {
+			try {
+				return OffsetDateTime.parse(trimmed).toInstant();
+			} catch (DateTimeParseException ignored) {
+				try {
+					return Instant.parse(trimmed);
+				} catch (DateTimeParseException ignoredInstant) {
+					try {
+						return LocalDateTime.parse(trimmed).atZone(DEADLINE_ZONE).toInstant();
+					} catch (DateTimeParseException ignoredLocal) {
+						// fall through to date-only formats
+					}
+				}
+			}
+		}
+		String datePart = trimmed.length() >= 10 ? trimmed.substring(0, 10) : trimmed;
+		for (DateTimeFormatter fmt : new DateTimeFormatter[] { YMD_DASH, DMY_DASH, DMY_DOT }) {
+			try {
+				LocalDate date = LocalDate.parse(datePart, fmt);
+				return date.plusDays(1).atStartOfDay(DEADLINE_ZONE).toInstant();
+			} catch (DateTimeParseException ignored) {
+				// try next format
+			}
+		}
+		return null;
 	}
 
 	static boolean isClosed(DaywiseTask task) {

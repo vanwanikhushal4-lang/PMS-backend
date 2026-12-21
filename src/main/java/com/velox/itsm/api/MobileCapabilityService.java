@@ -99,7 +99,7 @@ public class MobileCapabilityService {
 		if (projectsTeamEnabled && canReadProjectTeam(actor, resolved)) {
 			resolved.add(CAP_PROJECTS_TEAM_READ);
 		}
-		if (MobileReportingLine.isActiveAdmin(actor)) {
+		if (MobileReportingLine.canViewPmsReports(actor)) {
 			resolved.add(CAP_PMS_REPORTS_READ);
 		}
 

@@ -3,8 +3,8 @@ package com.velox.itsm.api;
 import static com.velox.itsm.api.MobileApiResponses.createdData;
 import static com.velox.itsm.api.MobileApiResponses.okData;
 import static com.velox.itsm.api.MobileApiResponses.okItems;
-import static com.velox.itsm.api.MobileRoleGuard.requireAdmin;
 import static com.velox.itsm.api.MobileRoleGuard.requireAuthenticated;
+import static com.velox.itsm.api.MobileRoleGuard.requirePmsReportAccess;
 
 import java.util.Map;
 
@@ -90,9 +90,9 @@ public class MobilePmsDashboardController {
 			@RequestParam(value = "customer", required = false) String customer,
 			@RequestParam(value = "projectId", required = false) Integer projectId,
 			HttpServletRequest request) {
-		MobileUserClaims admin = requireAdmin(request);
+		MobileUserClaims viewer = requirePmsReportAccess(request);
 		return okData(pmsDashboardService.getTodayTaskReport(
-				admin, dateBy, status, developer, customer, projectId));
+				viewer, dateBy, status, developer, customer, projectId));
 	}
 
 	@GetMapping("/reports/date-range")
@@ -105,9 +105,9 @@ public class MobilePmsDashboardController {
 			@RequestParam(value = "customer", required = false) String customer,
 			@RequestParam(value = "projectId", required = false) Integer projectId,
 			HttpServletRequest request) {
-		MobileUserClaims admin = requireAdmin(request);
+		MobileUserClaims viewer = requirePmsReportAccess(request);
 		return okData(pmsDashboardService.getDateRangeTaskReport(
-				admin, from, to, dateBy, status, developer, customer, projectId));
+				viewer, from, to, dateBy, status, developer, customer, projectId));
 	}
 
 	@GetMapping("/assign-tasks")
