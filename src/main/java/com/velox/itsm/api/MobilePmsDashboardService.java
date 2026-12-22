@@ -707,11 +707,11 @@ public class MobilePmsDashboardService {
 		String canonicalDateBy = normalizeDateBy(rawDateBy);
 		String company = trim(viewer.getCOMPANY());
 		Session session = currentSession();
-		boolean admin = MobileReportingLine.isActiveAdmin(viewer);
+		boolean companyWide = MobileReportingLine.canViewCompanyPmsReports(viewer);
 		TaskCompanyIndex companyIndex = TaskCompanyIndex.load(session);
-		Set<Integer> reportees = admin ? Set.of() : reporteeIds(session, viewer);
-		Map<String, Integer> legacyAssignees = admin ? Map.of() : companyIndex.uniqueActivePeople(company);
-		List<DaywiseTask> allTasks = admin
+		Set<Integer> reportees = companyWide ? Set.of() : reporteeIds(session, viewer);
+		Map<String, Integer> legacyAssignees = companyWide ? Map.of() : companyIndex.uniqueActivePeople(company);
+		List<DaywiseTask> allTasks = companyWide
 				? session.createQuery("FROM DaywiseTask ORDER BY SR_NO DESC", DaywiseTask.class).list()
 				: loadManagedReportTasks(session, company, reportees, legacyAssignees);
 
@@ -726,7 +726,7 @@ public class MobilePmsDashboardService {
 			if (!companyIndex.belongsToCompany(task, company)) {
 				continue;
 			}
-			if (!admin) {
+			if (!companyWide) {
 				MobileTaskApiState state = companyIndex.taskById.get(task.getSR_NO());
 				Integer assignee = state == null
 						? legacyAssignees.get(MobileTaskChart.chartName(task.getDEVELOPER_NAME()))
@@ -772,7 +772,7 @@ public class MobilePmsDashboardService {
 		Map<String, Object> report = new LinkedHashMap<>();
 		report.put("reportType", reportType);
 		report.put("company", company);
-		report.put("scope", Map.of("kind", admin ? "company" : "managed",
+		report.put("scope", Map.of("kind", companyWide ? "company" : "managed",
 				"viewerUsername", viewer.getUSERNAME(), "companyCode", trim(companyCode)));
 		report.put("dateBy", canonicalDateBy);
 		report.put("from", from.toString());

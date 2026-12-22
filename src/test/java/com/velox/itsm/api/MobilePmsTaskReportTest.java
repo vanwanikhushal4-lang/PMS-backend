@@ -262,7 +262,7 @@ class MobilePmsTaskReportTest {
 							.andExpect(status().isOk())
 							.andExpect(jsonPath("$.status").value("success"))
 							.andExpect(jsonPath("$.data.reportType").value("today"))
-							.andExpect(jsonPath("$.data.scope.kind").value("managed"))
+							.andExpect(jsonPath("$.data.scope.kind").value("MD".equals(viewer[1]) ? "company" : "managed"))
 							.andExpect(jsonPath("$.data.scope.viewerUsername").value(viewer[0]))
 							.andExpect(jsonPath("$.data.scope.companyCode").value("alpha"))
 							.andExpect(jsonPath("$.data.total").value(2))
@@ -305,7 +305,7 @@ class MobilePmsTaskReportTest {
 							.header("Authorization", tokenFor(viewer[0], viewer[1], "Alpha")))
 							.andExpect(status().isOk())
 							.andExpect(jsonPath("$.data.reportType").value("date-range"))
-							.andExpect(jsonPath("$.data.scope.kind").value("managed"))
+							.andExpect(jsonPath("$.data.scope.kind").value("MD".equals(viewer[1]) ? "company" : "managed"))
 							.andExpect(jsonPath("$.data.total").value(3))
 							.andExpect(jsonPath("$.data.items[0].id").value(103));
 				}
@@ -364,17 +364,20 @@ class MobilePmsTaskReportTest {
 			s.get(MobileTaskApiState.class, 110).setAssigneeLoginId(null);
 		});
 		jdbc.update("UPDATE LOGINMASTER SET ROLE_TYPE = 'Developer', DESIGNATION = 'Jr. Team Leader' WHERE LOGINID = 8");
-		assertManagedToday("md1", "MD", 108, 106, 105, 102, 101);
-		assertManagedToday("pm1", "Project Manager", 108, 106, 102, 101);
-		assertManagedToday("lead1", "Developer", 108, 102, 101);
+		assertTodayReport("md1", "MD", "company", 110, 109, 108, 107, 106, 105, 102, 101);
+		assertTodayReport("admin1", "Admin", "company", 110, 109, 108, 107, 106, 105, 102, 101);
+		assertTodayReport("pm1", "Project Manager", "managed", 108, 106, 102, 101);
+		assertTodayReport("lead1", "Developer", "managed", 108, 102, 101);
 
 		// A transfer takes effect even when the viewer continues to use the same token role.
 		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = NULL WHERE LOGINID = 4");
-		assertManagedToday("lead1", "Developer");
-		assertManagedToday("pm1", "Project Manager", 106);
+		assertTodayReport("lead1", "Developer", "managed");
+		assertTodayReport("pm1", "Project Manager", "managed", 106);
 		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '8' WHERE LOGINID = 7");
-		assertManagedToday("md1", "MD");
-		assertManagedToday("pm1", "Project Manager");
+		assertTodayReport("md1", "MD", "company", 110, 109, 108, 107, 106, 105, 102, 101);
+		assertTodayReport("pm1", "Project Manager", "managed");
+		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = NULL WHERE LOGINID = 2");
+		assertTodayReport("md1", "MD", "company", 110, 109, 108, 107, 106, 105, 102, 101);
 		jdbc.update("UPDATE LOGINMASTER SET DESIGNATION = NULL WHERE LOGINID = 8");
 		transactions.executeWithoutResult(status -> {
 			try {
@@ -387,13 +390,13 @@ class MobilePmsTaskReportTest {
 		});
 	}
 
-	private void assertManagedToday(String username, String role, Integer... expectedIds) {
+	private void assertTodayReport(String username, String role, String scope, Integer... expectedIds) {
 		transactions.executeWithoutResult(status -> {
 			try {
 				ResultActions response = mockMvc.perform(get("/api/mobile/pms/reports/today")
 						.header("Authorization", tokenFor(username, role, "Alpha")))
 						.andExpect(status().isOk())
-						.andExpect(jsonPath("$.data.scope.kind").value("managed"))
+						.andExpect(jsonPath("$.data.scope.kind").value(scope))
 						.andExpect(jsonPath("$.data.scope.viewerUsername").value(username))
 						.andExpect(jsonPath("$.data.scope.companyCode").value("alpha"))
 						.andExpect(jsonPath("$.data.total").value(expectedIds.length))
