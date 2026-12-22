@@ -2,6 +2,12 @@ package com.velox.itsm.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -22,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.orm.hibernate5.HibernateTransactionManager;
 import org.springframework.orm.hibernate5.LocalSessionFactoryBuilder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import com.velox.itsm.model.DaywiseTask;
@@ -38,6 +45,7 @@ class MobileOverdueEscalationTest {
 
 	private SessionFactory sessions;
 	private TransactionTemplate transactions;
+	private HibernateTransactionManager txManager;
 	private JdbcTemplate jdbc;
 	private MobileOverdueNotificationService overdue;
 
@@ -54,7 +62,7 @@ class MobileOverdueEscalationTest {
 				MobileProjectApiState.class, TaskOverdueDelivery.class, MobileDeviceToken.class,
 				ReviseDateHistory.class, mail_config.class, loginmaster.class);
 		sessions = builder.buildSessionFactory();
-		HibernateTransactionManager txManager = new HibernateTransactionManager(sessions);
+		txManager = new HibernateTransactionManager(sessions);
 		txManager.afterPropertiesSet();
 		transactions = new TransactionTemplate(txManager);
 		jdbc = new JdbcTemplate(dataSource);
@@ -90,6 +98,73 @@ class MobileOverdueEscalationTest {
 			s.save(ps);
 			return null;
 		});
+	}
+
+	@Test
+	void sendsIosAndAndroidAlertsOncePerStageAndChecksProviderReceipts() {
+		ReflectionTestUtils.setField(overdue, "pushEnabled", true);
+		LocalDateTime due = LocalDateTime.of(2026, 12, 10, 10, 0);
+		MobileExpoPushClient expo = mock(MobileExpoPushClient.class);
+		String leadIos = "ExpoPushToken[lead-ios]";
+		String leadAndroid = "ExpoPushToken[lead-android]";
+		String pmAndroid = "ExpoPushToken[pm-android]";
+		String mdIos = "ExpoPushToken[md-ios]";
+		String developerIos = "ExpoPushToken[developer-ios]";
+		when(expo.send(anyString(), anyString())).thenAnswer(call ->
+				new MobileExpoPushClient.Result(MobileExpoPushClient.Outcome.TICKETED, call.getArgument(1), null));
+		when(expo.receipt(anyString())).thenReturn(MobileExpoPushClient.Result.retry("EXPO_RECEIPT_PENDING"),
+				new MobileExpoPushClient.Result(MobileExpoPushClient.Outcome.ACCEPTED, null, null));
+		MobileOverduePushWorker worker = new MobileOverduePushWorker(sessions, txManager, overdue, expo, true);
+		transactions.executeWithoutResult(status -> {
+			saveProjectTask(sessions.getCurrentSession(), 706, 84, 42, "Ravi Shah",
+					due.atOffset(ZoneOffset.UTC).toString(), "Pending");
+			register("dev_mkt1", "Developer", "Alpha", developerIos, "IOS");
+			register("lead_mkt", "Team Lead", "Alpha", leadIos, "IOS");
+			register("lead_mkt", "Team Lead", "Alpha", leadAndroid, "ANDROID");
+			register("pm_mkt", "Project Manager", "Alpha", pmAndroid, "ANDROID");
+			register("md_alpha", "MD", "Alpha", mdIos, "IOS");
+			register("md_beta", "MD", "Beta", "ExpoPushToken[other-company]", "IOS");
+		});
+		for (int hour : new int[] {1, 24, 48, 72}) {
+			LocalDateTime now = due.plusHours(hour);
+			scanAt(now);
+			worker.scanAt(now);
+			scanAt(now.plusMinutes(15));
+			worker.scanAt(now.plusMinutes(15));
+			worker.scanAt(now.plusMinutes(30));
+		}
+		assertEquals(5, pushCount("ACCEPTED"));
+		verify(expo, times(5)).send(anyString(), anyString());
+		verify(expo).send(eq(developerIos), anyString());
+		verify(expo).send(eq(leadIos), anyString());
+		verify(expo).send(eq(leadAndroid), anyString());
+		verify(expo).send(eq(pmAndroid), anyString());
+		verify(expo).send(eq(mdIos), anyString());
+		verify(expo, times(6)).receipt(anyString());
+
+		transactions.executeWithoutResult(status -> saveProjectTask(sessions.getCurrentSession(), 707, 84, 42,
+				"Ravi Shah", due.atOffset(ZoneOffset.UTC).toString(), "Pending"));
+		scanAt(due.plusHours(73));
+		transactions.executeWithoutResult(status -> {
+			sessions.getCurrentSession().get(DaywiseTask.class, 707).setSTATUS("Completed");
+		});
+		worker.scanAt(due.plusHours(73));
+		assertEquals(5, pushCount("CANCELLED"));
+		verify(expo, times(5)).send(anyString(), anyString());
+	}
+
+	private int pushCount(String status) {
+		return jdbc.queryForObject("SELECT COUNT(*) FROM TASK_OVERDUE_DELIVERY WHERE CHANNEL = 'PUSH' "
+				+ "AND DELIVERY_STATUS = ?", Integer.class, status);
+	}
+
+	private void register(String username, String role, String company, String token, String platform) {
+		MobileUserClaims claims = new MobileUserClaims(username, username, role, company,
+				"co", role, "HQ", "Marketing", "Marketing", Arrays.asList("PMS"));
+		MobileDeviceTokenRequest request = new MobileDeviceTokenRequest();
+		request.setToken(token);
+		request.setPlatform(platform);
+		overdue.registerDevice(claims, request);
 	}
 
 	@AfterEach

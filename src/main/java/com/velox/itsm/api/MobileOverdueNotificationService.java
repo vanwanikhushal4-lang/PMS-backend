@@ -41,6 +41,8 @@ public class MobileOverdueNotificationService {
 	private final SessionFactory sessionFactory;
 	private final boolean enabled;
 	private final MobileTaskCompletionService completions;
+	@Value("${pms.notifications.push.enabled:false}")
+	private boolean pushEnabled;
 
 	public MobileOverdueNotificationService(SessionFactory sessionFactory, boolean enabled) {
 		this(sessionFactory, enabled, null);
@@ -263,13 +265,13 @@ public class MobileOverdueNotificationService {
 		event.setUpdatedAt(now);
 		currentSession().save(event);
 		afterStageEventRecorded(task, due, company, stage, recipient, taskKey, deadlineKey, now);
+		if (pushEnabled) enqueuePush(task, due, company, stage, recipient, taskKey, deadlineKey, now);
 	}
 
 	private void afterStageEventRecorded(DaywiseTask task, LocalDateTime due, String company, String stage,
 			loginmaster recipient, String taskKey, String deadlineKey, LocalDateTime now) {
 		if ("ASSIGNEE".equals(stage)) {
 			deliverAssigneeEmail(task, due, company, recipient, taskKey, deadlineKey, now);
-			recordPushDeliveryState(task, due, company, recipient, taskKey, deadlineKey, now);
 		} else if (completions != null && ("MD".equals(stage) || "ADMIN".equals(stage))) {
 			currentSession().flush();
 			completions.markAdminEscalated(task.getSR_NO(), now.atOffset(ZoneOffset.UTC).toString());
@@ -303,16 +305,17 @@ public class MobileOverdueNotificationService {
 		currentSession().save(event);
 	}
 
-	private void recordPushDeliveryState(DaywiseTask task, LocalDateTime due, String company,
+	private void enqueuePush(DaywiseTask task, LocalDateTime due, String company, String stage,
 			loginmaster recipient, String taskKey, String deadlineKey, LocalDateTime now) {
 		@SuppressWarnings("unchecked")
 		List<MobileDeviceToken> devices = currentSession().createQuery(
-				"FROM MobileDeviceToken WHERE COMPANY = :company AND LOGINID = :loginId "
-				+ "AND ACTIVE_STATUS = 'True'")
+				"FROM MobileDeviceToken WHERE company = :company AND loginId = :loginId "
+				+ "AND activeStatus = 'True' AND platform IN ('IOS', 'ANDROID')", MobileDeviceToken.class)
 				.setParameter("company", company).setParameter("loginId", recipient.getLOGINID()).list();
 		for (MobileDeviceToken device : devices) {
+			if (!MobileExpoPushClient.isExpoToken(device.getDeviceToken())) continue;
 			String eventKey = sha256(company + "|" + task.getSR_NO() + "|" + deadlineKey
-					+ "|ASSIGNEE|" + recipient.getLOGINID() + ":" + device.getTokenHash() + "|PUSH");
+					+ "|" + stage + "|" + recipient.getLOGINID() + ":" + device.getTokenHash() + "|PUSH");
 			Number count = (Number) currentSession().createQuery(
 					"SELECT COUNT(*) FROM TaskOverdueDelivery WHERE EVENT_KEY = :key")
 					.setParameter("key", eventKey).uniqueResult();
@@ -324,19 +327,55 @@ public class MobileOverdueNotificationService {
 			delivery.setTaskKey(taskKey);
 			delivery.setDueAt(due);
 			delivery.setDeadlineKey(deadlineKey);
-			delivery.setStage("ASSIGNEE");
+			delivery.setStage(stage);
 			delivery.setRecipientKey(recipient.getLOGINID() + ":" + device.getTokenHash());
 			delivery.setRecipientLoginId(recipient.getLOGINID());
 			delivery.setRecipientName(trim(recipient.getFULL_NAME()));
 			delivery.setChannel("PUSH");
-			delivery.setDeliveryStatus("UNCONFIGURED");
-			delivery.setMessage("Push provider is not configured.");
-			delivery.setLastError("Push provider is not configured");
+			delivery.setDeliveryStatus("QUEUED");
+			delivery.setMessage("Open PMS to view your task alerts.");
+			delivery.setRetryAt(now);
 			delivery.setAttempts(0);
 			delivery.setCreatedAt(now);
 			delivery.setUpdatedAt(now);
 			currentSession().save(delivery);
 		}
+	}
+
+	boolean isCurrentPushRecipient(TaskOverdueDelivery delivery, LocalDateTime now) {
+		Session session = currentSession();
+		DaywiseTask task = session.get(DaywiseTask.class, delivery.getTaskSrNo());
+		if (task == null || Arrays.asList("completed", "cancelled", "canceled")
+				.contains(trim(task.getSTATUS()).toLowerCase(Locale.ROOT))) return false;
+		LocalDateTime due = parseDeadline(task.getEND_DATE());
+		if (!delivery.getDueAt().equals(due) || !due.isBefore(now)
+				|| !delivery.getDeadlineKey().equals(effectiveDeadlineKey(task, due))) return false;
+		MobileTaskApiState assignment = session.get(MobileTaskApiState.class, task.getSR_NO());
+		MobileProjectApiState project = task.getPROJECT_ID() == null ? null
+				: session.get(MobileProjectApiState.class, task.getPROJECT_ID());
+		String company = delivery.getCompany();
+		if ((assignment == null && project == null)
+				|| (assignment != null && !company.equalsIgnoreCase(assignment.getCompany()))
+				|| (project != null && !company.equalsIgnoreCase(project.getCompany()))) return false;
+		long hoursOverdue = java.time.Duration.between(due, now).toHours();
+		loginmaster recipient;
+		switch (delivery.getStage()) {
+			case "ASSIGNEE":
+				recipient = assignment == null ? null : activeEmployee(assignment.getAssigneeLoginId(), company);
+				break;
+			case "TEAM_LEAD":
+				recipient = project == null || hoursOverdue < 24 ? null : activeEmployee(project.getTeamLeadLoginId(), company);
+				break;
+			case "PROJECT_MANAGER":
+				recipient = project == null || hoursOverdue < 48 ? null : activeEmployee(project.getProjectManagerLoginId(), company);
+				break;
+			case "MD":
+				recipient = hoursOverdue < 72 ? null : resolveUniqueRole("MD", company);
+				break;
+			default:
+				return false;
+		}
+		return recipient != null && Integer.valueOf(recipient.getLOGINID()).equals(delivery.getRecipientLoginId());
 	}
 
 	private void deliverAssigneeEmail(DaywiseTask task, LocalDateTime due, String company,
