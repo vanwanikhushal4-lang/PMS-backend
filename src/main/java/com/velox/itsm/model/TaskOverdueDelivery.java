@@ -56,6 +56,8 @@ public class TaskOverdueDelivery {
 	private LocalDateTime retryAt;
 	@Column(name = "DELIVERED_AT")
 	private LocalDateTime deliveredAt;
+	@Column(name = "PUSH_RECEIPT_ID", length = 128)
+	private String pushReceiptId;
 	@Column(name = "CREATED_AT", nullable = false)
 	private LocalDateTime createdAt;
 	@Column(name = "UPDATED_AT", nullable = false)
@@ -101,6 +103,8 @@ public class TaskOverdueDelivery {
 	public void setRetryAt(LocalDateTime retryAt) { this.retryAt = retryAt; }
 	public LocalDateTime getDeliveredAt() { return deliveredAt; }
 	public void setDeliveredAt(LocalDateTime deliveredAt) { this.deliveredAt = deliveredAt; }
+	public String getPushReceiptId() { return pushReceiptId; }
+	public void setPushReceiptId(String pushReceiptId) { this.pushReceiptId = pushReceiptId; }
 	public LocalDateTime getCreatedAt() { return createdAt; }
 	public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
 	public LocalDateTime getUpdatedAt() { return updatedAt; }

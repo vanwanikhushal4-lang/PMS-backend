@@ -17,3 +17,11 @@ Apply `003-mobile-project-staffing-and-hierarchy.sql` after `docs/migrations/202
 ## Second-reviewer fallback and audit state
 
 Apply `004-mobile-task-completion-reviewer-fallback.sql` after `001-mobile-task-completion.sql` (and alongside `002-mobile-task-completion-guard.sql` and `003-mobile-project-staffing-and-hierarchy.sql`). It adds `manager_source`, `manager_resolved_at`, and `manager_unresolved_reason` to `mobile_task_completion`, and creates `mobile_task_completion_reviewer_audit` to record every automated fallback, in-place repair, operator designation, and unresolved reason without altering `DaywiseTask` assignee/manager text columns protected by `mobile_task_completion_guard`.
+
+## Overdue push delivery
+
+Apply `005-mobile-task-overdue-push.sql` before deploying the updated backend, after the tables from `docs/migrations/20261210_add_task_overdue_notification_tables.sql` exist. Set `PMS_NOTIFICATIONS_OVERDUE_ENABLED=true` to run the overdue scanner and `PMS_NOTIFICATIONS_PUSH_ENABLED=true` to enqueue and send push alerts. Allow outbound HTTPS to `exp.host`. If Expo push security is enabled, provide `PMS_NOTIFICATIONS_PUSH_EXPO_ACCESS_TOKEN` through the server's secret configuration.
+
+New escalations for eligible open tasks queue one alert per registered device. The scanner uses the task deadline and canonical task assignment or project staffing. The Team Lead stage starts at 24 hours overdue, the Project Manager stage at 48 hours, and the same-company MD stage at 72 hours when a single active MD can be resolved. Existing in-app alerts are kept and no historical alerts are queued for push.
+
+In staging, opt in from a signed iOS build and an Android build, then trigger a new overdue stage for each test account. Check the notification on each device and tap it to open Task alerts. An `ACCEPTED` delivery status means Expo confirmed handoff to APNs or FCM. Actual display depends on the device.
