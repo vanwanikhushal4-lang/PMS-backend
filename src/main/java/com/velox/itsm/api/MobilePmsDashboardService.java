@@ -10,6 +10,7 @@ import static com.velox.itsm.api.MobileApiResponses.trim;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -22,6 +23,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Stream;
 
 import org.hibernate.Query;
 import org.hibernate.Session;
@@ -37,6 +40,7 @@ import com.velox.itsm.model.MobileProjectApiState;
 import com.velox.itsm.model.MobileTaskApiState;
 import com.velox.itsm.model.ProjectData;
 import com.velox.itsm.model.TeamFeedback;
+import com.velox.itsm.model.TlMaster;
 import com.velox.itsm.model.loginmaster;
 
 /**
@@ -51,6 +55,15 @@ public class MobilePmsDashboardService {
 	private static final DateTimeFormatter YMD_DASH = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 	private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Kolkata");
 	private static final long MAX_REPORT_RANGE_DAYS = 366L;
+	private static final Set<String> ACTIVE_TASK_STATUSES = Set.of(
+			"pending", "open", "in progress", "work in progress", "wip", "ongoing", "started");
+	private static final Set<String> PAUSED_OR_CANCELLED_TASK_STATUSES = Set.of(
+			"on hold", "hold", "cancelled", "canceled");
+	private static final List<DateTimeFormatter> LOCAL_DEADLINE_TIMES = List.of(
+			DateTimeFormatter.ISO_LOCAL_DATE_TIME,
+			DateTimeFormatter.ofPattern("d.M.uuuu H:mm[:ss]"),
+			DateTimeFormatter.ofPattern("d-M-uuuu H:mm[:ss]"),
+			DateTimeFormatter.ofPattern("uuuu-MM-dd H:mm[:ss]"));
 
 	private final SessionFactory sessionFactory;
 
@@ -498,6 +511,78 @@ public class MobilePmsDashboardService {
 		return sessionFactory.getCurrentSession();
 	}
 
+	@Transactional(readOnly = true)
+	public Map<String, Object> getTaskChart(MobileUserClaims viewer) {
+		loginmaster admin = requireActiveAdmin(viewer);
+		String company = trim(admin.getCOMPANY());
+		Session session = currentSession();
+		List<loginmaster> people = session.createQuery(
+				"FROM loginmaster WHERE LOWER(COMPANY) = LOWER(:company)", loginmaster.class)
+				.setParameter("company", company).list();
+		List<MobileProjectApiState> projects = session.createQuery(
+				"FROM MobileProjectApiState WHERE LOWER(company) = LOWER(:company)", MobileProjectApiState.class)
+				.setParameter("company", company).list();
+		MobileTaskChart chart = new MobileTaskChart(new MobileHierarchyResolver().buildGraph(company, people), projects);
+		Map<String, Integer> loginIdByName = new HashMap<>();
+		for (loginmaster person : people) {
+			String name = chartName(person.getFULL_NAME());
+			if (!name.isEmpty()) loginIdByName.merge(name, person.getLOGINID(), (first, second) -> -1);
+		}
+		TaskCompanyIndex companies = TaskCompanyIndex.load(session);
+		chart.addLegacyTeams(session.createQuery("FROM TlMaster", TlMaster.class).list(),
+				companies.uniqueActivePeople(company));
+		Instant now = Instant.now();
+
+		// Reuse the company ownership evidence behind Today and Date Range before counting a task.
+		try (Stream<DaywiseTask> tasks = session.createQuery("FROM DaywiseTask", DaywiseTask.class)
+				.setReadOnly(true).setFetchSize(250).stream()) {
+			tasks.forEach(task -> {
+				if (companies.belongsToCompany(task, company)) {
+					MobileTaskApiState state = companies.taskById.get(task.getSR_NO());
+					Integer assignee = state == null ? null : state.getAssigneeLoginId();
+					if (assignee == null) assignee = loginIdByName.get(chartName(task.getDEVELOPER_NAME()));
+					chart.countTask(assignee, chartStatus(task.getSTATUS(), task.getEND_DATE(), now));
+				}
+				session.evict(task);
+			});
+		}
+		return Map.of(
+				"scope", Map.of("kind", "company", "companyCode", viewer.getCompanyCode(), "viewerUsername", admin.getUSERNAME()),
+				"company", company, "people", chart.people(), "unassigned", chart.unassigned());
+	}
+
+	static String chartStatus(String status, String deadline, Instant now) {
+		String label = chartName(status).replace('_', ' ').replace('-', ' ');
+		if ("completed".equals(label) || "closed".equals(label) || "done".equals(label)) return "completed";
+		if (PAUSED_OR_CANCELLED_TASK_STATUSES.contains(label)) return "other";
+		if (chartPastDeadline(deadline, now)) return "delayed";
+		return ACTIVE_TASK_STATUSES.contains(label) ? "inProgress" : "other";
+	}
+
+	private static boolean chartPastDeadline(String value, Instant now) {
+		String deadline = trim(value);
+		if (deadline.isEmpty()) return false;
+		try {
+			return OffsetDateTime.parse(deadline).toInstant().isBefore(now);
+		} catch (DateTimeParseException ignored) {
+			// Legacy tasks can store an unzoned timestamp or a date without a time.
+		}
+		if (deadline.contains(" ") || deadline.contains("T")) {
+			for (DateTimeFormatter format : LOCAL_DEADLINE_TIMES) {
+				try {
+					return LocalDateTime.parse(deadline, format).atZone(REPORT_ZONE).toInstant().isBefore(now);
+				} catch (DateTimeParseException ignored) {
+					// Try the next stored format.
+				}
+			}
+		}
+		return isPastDue(deadline, now.atZone(REPORT_ZONE).toLocalDate());
+	}
+
+	private static String chartName(String value) {
+		return trim(value).toLowerCase(Locale.ROOT);
+	}
+
 	private static boolean isPmsManagerOrAdmin(MobileUserClaims user) {
 		String role = trim(user.getRole());
 		return "Admin".equalsIgnoreCase(role)
@@ -693,27 +778,32 @@ public class MobilePmsDashboardService {
 
 	private static final class TaskCompanyIndex {
 		private static final String AMBIGUOUS = "\u0000AMBIGUOUS";
-		private final Map<Integer, String> taskCompanyById;
+		private final Map<Integer, MobileTaskApiState> taskById;
 		private final Map<Integer, String> projectCompanyById;
 		private final Map<Integer, String> projectSubmitterById;
 		private final Map<String, String> companyByFullName;
+		private final Map<String, loginmaster> uniquePersonByFullName;
+		private final Set<String> ambiguousNames;
 
-		private TaskCompanyIndex(Map<Integer, String> taskCompanyById,
+		private TaskCompanyIndex(Map<Integer, MobileTaskApiState> taskById,
 				Map<Integer, String> projectCompanyById,
 				Map<Integer, String> projectSubmitterById,
-				Map<String, String> companyByFullName) {
-			this.taskCompanyById = taskCompanyById;
+				Map<String, String> companyByFullName,
+				Map<String, loginmaster> uniquePersonByFullName, Set<String> ambiguousNames) {
+			this.taskById = taskById;
 			this.projectCompanyById = projectCompanyById;
 			this.projectSubmitterById = projectSubmitterById;
 			this.companyByFullName = companyByFullName;
+			this.uniquePersonByFullName = uniquePersonByFullName;
+			this.ambiguousNames = ambiguousNames;
 		}
 
 		static TaskCompanyIndex load(Session session) {
-			Map<Integer, String> taskMap = new HashMap<>();
+			Map<Integer, MobileTaskApiState> taskMap = new HashMap<>();
 			for (MobileTaskApiState state : session.createQuery("FROM MobileTaskApiState", MobileTaskApiState.class).list()) {
 				String company = trim(state.getCompany());
 				if (!company.isEmpty()) {
-					taskMap.put(state.getTaskSrNo(), company);
+					taskMap.put(state.getTaskSrNo(), state);
 				}
 			}
 			Map<Integer, String> projCompanyMap = new HashMap<>();
@@ -731,6 +821,8 @@ public class MobilePmsDashboardService {
 				}
 			}
 			Map<String, String> employeeCompanyMap = new HashMap<>();
+			Map<String, loginmaster> uniquePeople = new HashMap<>();
+			Set<String> ambiguous = new java.util.HashSet<>();
 			for (loginmaster user : session.createQuery("FROM loginmaster", loginmaster.class).list()) {
 				String fullNameKey = trim(user.getFULL_NAME()).toLowerCase(Locale.ROOT);
 				String company = trim(user.getCOMPANY());
@@ -739,17 +831,28 @@ public class MobilePmsDashboardService {
 				}
 				employeeCompanyMap.merge(fullNameKey, company,
 						(existing, incoming) -> existing.equalsIgnoreCase(incoming) ? existing : AMBIGUOUS);
+				String name = MobileTaskChart.chartName(user.getFULL_NAME());
+				if (!name.isEmpty() && uniquePeople.putIfAbsent(name, user) != null) ambiguous.add(name);
 			}
-			return new TaskCompanyIndex(taskMap, projCompanyMap, projSubmitterMap, employeeCompanyMap);
+			return new TaskCompanyIndex(taskMap, projCompanyMap, projSubmitterMap, employeeCompanyMap, uniquePeople, ambiguous);
+		}
+
+		Map<String, Integer> uniqueActivePeople(String company) {
+			Map<String, Integer> result = new HashMap<>();
+			uniquePersonByFullName.forEach((name, person) -> {
+				if (!ambiguousNames.contains(name) && MobileReportingLine.isActive(person)
+						&& company.equalsIgnoreCase(trim(person.getCOMPANY()))) result.put(name, person.getLOGINID());
+			});
+			return result;
 		}
 
 		boolean belongsToCompany(DaywiseTask task, String company) {
 			if (company.isEmpty()) {
 				return false;
 			}
-			String mapped = taskCompanyById.get(task.getSR_NO());
+			MobileTaskApiState mapped = taskById.get(task.getSR_NO());
 			if (mapped != null) {
-				return company.equalsIgnoreCase(mapped);
+				return company.equalsIgnoreCase(trim(mapped.getCompany()));
 			}
 			Integer projectId = task.getPROJECT_ID();
 			if (projectId != null) {

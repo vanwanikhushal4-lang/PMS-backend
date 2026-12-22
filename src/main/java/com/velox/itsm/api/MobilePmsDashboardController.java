@@ -95,6 +95,11 @@ public class MobilePmsDashboardController {
 				viewer, dateBy, status, developer, customer, projectId));
 	}
 
+	@GetMapping("/reports/task-chart")
+	public ResponseEntity<Map<String, Object>> taskChart(HttpServletRequest request) {
+		return okData(pmsDashboardService.getTaskChart(requireAdmin(request)));
+	}
+
 	@GetMapping("/reports/date-range")
 	public ResponseEntity<Map<String, Object>> dateRangeReport(
 			@RequestParam(value = "from", required = false) String from,
