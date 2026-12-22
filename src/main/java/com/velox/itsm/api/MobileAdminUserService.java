@@ -148,6 +148,13 @@ public class MobileAdminUserService {
 		lm.setCATEGORY_WITH_COMPANY(nonEmptyOr(req.getCategoryWithCompany(), "NA"));
 		lm.setSIDEBAR_SCOPE(joinList(req.getSidebarScopes(), "Home"));
 		lm.setREGISTRATION_DATE(LocalDate.now().format(REG_DATE_FORMAT));
+		String reportingRef = req.getReportingManagerId() != null
+				? req.getReportingManagerId()
+				: req.getReportingToManager();
+		if (reportingRef != null) {
+			lm.setREPORTING_TO_MANAGER(MobileReportingLine.resolveReportingManagerIdForSave(
+					currentSession(), lm.getLOGINID(), company, reportingRef));
+		}
 
 		currentSession().save(lm);
 		return toUserMap(lm, true);
@@ -219,6 +226,13 @@ public class MobileAdminUserService {
 		}
 		if (req.getSidebarScopes() != null) {
 			lm.setSIDEBAR_SCOPE(joinList(req.getSidebarScopes(), "Home"));
+		}
+		String reportingRef = req.getReportingManagerId() != null
+				? req.getReportingManagerId()
+				: req.getReportingToManager();
+		if (reportingRef != null) {
+			lm.setREPORTING_TO_MANAGER(MobileReportingLine.resolveReportingManagerIdForSave(
+					currentSession(), lm.getLOGINID(), lm.getCOMPANY(), reportingRef));
 		}
 
 		currentSession().update(lm);
@@ -569,6 +583,8 @@ public class MobileAdminUserService {
 		map.put("visibility", nonEmptyOr(lm.getVISIBILITY(), "NA"));
 		map.put("activeStatus", nonEmptyOr(lm.getACTIVE_STATUS(), ""));
 		map.put("registrationDate", nonEmptyOr(lm.getREGISTRATION_DATE(), ""));
+		String reportingManager = trim(lm.getREPORTING_TO_MANAGER());
+		map.put("reportingToManager", reportingManager.isEmpty() ? null : reportingManager);
 		if (includeScopes) {
 			map.put("loginScope", splitTokens(lm.getLOGIN_SCOPE(), ","));
 			map.put("categories", splitTokens(lm.getCATEGORY(), ","));

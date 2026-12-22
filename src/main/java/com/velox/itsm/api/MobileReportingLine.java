@@ -1,9 +1,12 @@
 package com.velox.itsm.api;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 import org.hibernate.Session;
+import org.springframework.http.HttpStatus;
 
 import com.velox.itsm.model.loginmaster;
 
@@ -92,6 +95,71 @@ final class MobileReportingLine {
 	/** Return true only when the account is active and holds an Admin, MD, Project Manager, or Team Lead role. */
 	static boolean canViewPmsReports(loginmaster account) {
 		return isActive(account) && isReportViewerRole(account.getROLE_TYPE());
+	}
+
+	/**
+	 * Validate and normalize a requested reporting manager reference (LOGINID or unique USERNAME)
+	 * against active employees in the same company, preventing self-reporting and cycles.
+	 * Returns null when rawRef is empty (clearing the reporting manager).
+	 */
+	static String resolveReportingManagerIdForSave(
+			Session session, int employeeLoginId, String company, String rawRef) {
+		String identifier = rawRef == null ? "" : rawRef.trim();
+		if (identifier.isEmpty()) {
+			return null;
+		}
+		String targetCompany = company == null ? "" : company.trim();
+		if (targetCompany.isEmpty()) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_reporting_manager",
+					"Company is required to validate reporting manager");
+		}
+		List<loginmaster> directory = session.createQuery(
+				"FROM loginmaster WHERE LOWER(COMPANY) = LOWER(:company)", loginmaster.class)
+				.setParameter("company", targetCompany)
+				.list();
+
+		loginmaster matched = null;
+		boolean ambiguous = false;
+		for (loginmaster candidate : directory) {
+			if (identifier.equals(Integer.toString(candidate.getLOGINID()))) {
+				matched = candidate;
+				ambiguous = false;
+				break;
+			}
+			if (candidate.getUSERNAME() != null && identifier.equalsIgnoreCase(candidate.getUSERNAME().trim())) {
+				ambiguous |= matched != null;
+				matched = candidate;
+			}
+		}
+		if (ambiguous) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_reporting_manager",
+					"Reporting manager username is ambiguous; use numeric LOGINID");
+		}
+		if (matched == null) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_reporting_manager",
+					"Reporting manager not found in company");
+		}
+		if (!isActive(matched)) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_reporting_manager",
+					"Reporting manager account must be active");
+		}
+		if (matched.getLOGINID() == employeeLoginId) {
+			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_reporting_manager",
+					"A user cannot report to themselves");
+		}
+
+		// Prevent reporting cycles (e.g., A -> B -> A)
+		Set<Integer> visited = new HashSet<>();
+		visited.add(employeeLoginId);
+		loginmaster cursor = matched;
+		while (cursor != null && visited.add(cursor.getLOGINID())) {
+			cursor = resolveManager(cursor, directory);
+			if (cursor != null && cursor.getLOGINID() == employeeLoginId) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_reporting_manager",
+						"Selected reporting manager would create a reporting cycle");
+			}
+		}
+		return Integer.toString(matched.getLOGINID());
 	}
 
 	static boolean isActiveStatus(String value) {

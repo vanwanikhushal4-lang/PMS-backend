@@ -125,6 +125,13 @@ public class MobileUserService {
 		lm.setSIDEBAR_SCOPE(nonEmptyOrDefault(req.getSidebarScope(), "Home,PMS"));
 		lm.setGENDER(nonEmptyOrDefault(req.getGender(), "NA"));
 		lm.setREGISTRATION_DATE(LocalDate.now().format(REG_DATE_FORMAT));
+		String reportingRef = req.getReportingManagerId() != null
+				? req.getReportingManagerId()
+				: req.getReportingToManager();
+		if (reportingRef != null) {
+			lm.setREPORTING_TO_MANAGER(MobileReportingLine.resolveReportingManagerIdForSave(
+					currentSession(), nextLoginId, company, reportingRef));
+		}
 		currentSession().save(lm);
 
 		if ("User".equalsIgnoreCase(role)) {
@@ -496,6 +503,8 @@ public class MobileUserService {
 		map.put("branch", nonEmptyOrDefault(lm.getBRANCH(), "NA"));
 		map.put("department", nonEmptyOrDefault(lm.getDEPARTMENT(), "NA"));
 		map.put("designation", nonEmptyOrDefault(lm.getDESIGNATION(), ""));
+		String reportingManager = trimOrEmpty(lm.getREPORTING_TO_MANAGER());
+		map.put("reportingToManager", reportingManager.isEmpty() ? null : reportingManager);
 		return map;
 	}
 

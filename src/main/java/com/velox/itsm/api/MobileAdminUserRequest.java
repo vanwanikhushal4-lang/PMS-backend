@@ -31,6 +31,8 @@ public class MobileAdminUserRequest {
 	private List<String> categories;
 	private List<String> groups;
 	private List<String> sidebarScopes;
+	private String reportingManagerId;
+	private String reportingToManager;
 
 	public String getUsername() {
 		return username;
@@ -222,5 +224,21 @@ public class MobileAdminUserRequest {
 
 	public void setSidebarScopes(List<String> sidebarScopes) {
 		this.sidebarScopes = sidebarScopes;
+	}
+
+	public String getReportingManagerId() {
+		return reportingManagerId;
+	}
+
+	public void setReportingManagerId(String reportingManagerId) {
+		this.reportingManagerId = reportingManagerId;
+	}
+
+	public String getReportingToManager() {
+		return reportingToManager;
+	}
+
+	public void setReportingToManager(String reportingToManager) {
+		this.reportingToManager = reportingToManager;
 	}
 }

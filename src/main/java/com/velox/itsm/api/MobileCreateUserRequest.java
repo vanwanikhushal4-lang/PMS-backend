@@ -18,6 +18,8 @@ public class MobileCreateUserRequest {
 	private String company;
 	private String gender;
 	private String sidebarScope;
+	private String reportingManagerId;
+	private String reportingToManager;
 
 	public String getUsername() {
 		return username;
@@ -145,5 +147,21 @@ public class MobileCreateUserRequest {
 
 	public void setSidebarScope(String sidebarScope) {
 		this.sidebarScope = sidebarScope;
+	}
+
+	public String getReportingManagerId() {
+		return reportingManagerId;
+	}
+
+	public void setReportingManagerId(String reportingManagerId) {
+		this.reportingManagerId = reportingManagerId;
+	}
+
+	public String getReportingToManager() {
+		return reportingToManager;
+	}
+
+	public void setReportingToManager(String reportingToManager) {
+		this.reportingToManager = reportingToManager;
 	}
 }
