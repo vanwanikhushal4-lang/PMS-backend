@@ -97,7 +97,7 @@ public class MobilePmsDashboardController {
 
 	@GetMapping("/reports/task-chart")
 	public ResponseEntity<Map<String, Object>> taskChart(HttpServletRequest request) {
-		return okData(pmsDashboardService.getTaskChart(requireAdmin(request)));
+		return okData(pmsDashboardService.getTaskChart(MobileRoleGuard.requireAdmin(request)));
 	}
 
 	@GetMapping("/reports/date-range")

@@ -244,7 +244,8 @@ class MobileTaskCompletionTest {
 	void createTaskAutoEnrollsProjectTasksAndHonorsIdempotency() {
 		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '3' WHERE LOGINID = 1");
 		int projectId = createTestProject("2");
-		MobileCreateTaskRequest req = taskRequest(projectId, "1", null, "2026-12-20T10:00:00Z", "VPN Rollout");
+		String futureDue = Instant.now().plus(7, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS).toString();
+		MobileCreateTaskRequest req = taskRequest(projectId, "1", null, futureDue, "VPN Rollout");
 
 		Map<String, Object> created = inTransaction(() -> pms.createTask(req, manager, "create-enroll-1"));
 		int taskId = ((Number) created.get("id")).intValue();

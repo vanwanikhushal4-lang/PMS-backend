@@ -591,6 +591,18 @@ public class MobilePmsDashboardService {
 				|| "Implementor".equalsIgnoreCase(role);
 	}
 
+	/** Enforce active Admin role against LOGINMASTER so demoted or deactivated Admins are rejected immediately. */
+	loginmaster requireActiveAdmin(MobileUserClaims user) {
+		if (!MobileRoleGuard.hasRole(user, "Admin")) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", "Admin role is required");
+		}
+		loginmaster account = MobileReportingLine.resolveActiveAccount(currentSession(), user);
+		if (!MobileReportingLine.isActiveAdmin(account)) {
+			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", "Active Admin account is required");
+		}
+		return account;
+	}
+
 	/** Enforce active report-viewer role against LOGINMASTER so demoted or deactivated accounts are rejected immediately. */
 	loginmaster requireActiveReportViewer(MobileUserClaims user) {
 		if (user == null || !MobileReportingLine.isReportViewerRole(user.getRole())) {

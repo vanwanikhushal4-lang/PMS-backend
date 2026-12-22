@@ -596,7 +596,7 @@ class MobileEndToEndAcceptanceTest {
 		String teammateToken = token(zeroTeammateUser, zeroTeammateName, zeroTeammateRole, "Alpha", dept, List.of("Home"));
 
 		final int[] resultIds = new int[2];
-		String dueFuture = LocalDateTime.of(2026, 12, 20, 18, 0).atOffset(ZoneOffset.UTC).toString();
+		String dueFuture = LocalDateTime.now(ZoneOffset.UTC).plusDays(7).withNano(0).atOffset(ZoneOffset.UTC).toString();
 
 		transactions.execute(status -> {
 			try {

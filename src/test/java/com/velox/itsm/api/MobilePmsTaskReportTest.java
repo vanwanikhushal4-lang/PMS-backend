@@ -131,6 +131,7 @@ class MobilePmsTaskReportTest {
 
 	@Test
 	void taskChartUsesCurrentAdminScopeAndIncludesPeopleWithoutTasks() {
+		jdbc.update("DELETE FROM LOGINMASTER WHERE LOGINID IN (7, 8, 9)");
 		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, REPORTING_TO_MANAGER) VALUES"
 				+ " (7,'Alpha','lead1','Legacy Lead','True','Developer','Jr. Team Leader','pm1'),"
 				+ " (8,'Alpha','new_hire','Ravi Dev','True','Developer',NULL,'7')");
@@ -170,6 +171,7 @@ class MobilePmsTaskReportTest {
 
 	@Test
 	void taskChartUsesLegacyTeamMasterWhenReportingLinesAreMissing() {
+		jdbc.update("DELETE FROM LOGINMASTER WHERE LOGINID IN (7, 8, 9)");
 		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE) VALUES"
 				+ " (7,'Alpha','legacy_pm','Legacy Implementer','True','Implementor'),"
 				+ " (8,'Alpha','legacy_lead','Legacy Lead','True','Developer'),"
