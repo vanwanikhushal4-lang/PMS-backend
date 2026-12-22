@@ -70,13 +70,18 @@ final class MobileReportingLine {
 				&& "Admin".equalsIgnoreCase(account.getROLE_TYPE().trim());
 	}
 
+	private static String normalizeReportTitle(String title) {
+		return title == null ? "" : title.toLowerCase(Locale.ROOT).replaceAll("[\\s_.-]+", " ").trim();
+	}
+
+	static boolean canViewCompanyPmsReports(loginmaster account) {
+		if (!isActive(account)) return false;
+		String role = normalizeReportTitle(account.getROLE_TYPE());
+		return isActiveAdmin(account) || "md".equals(role) || "managing director".equals(role);
+	}
+
 	private static boolean isManagedReportTitle(String title) {
-		if (title == null) {
-			return false;
-		}
-		String normalized = title.toLowerCase(Locale.ROOT)
-				.replaceAll("[\\s_.-]+", " ").trim();
-		switch (normalized) {
+		switch (normalizeReportTitle(title)) {
 			case "md":
 			case "managing director":
 			case "project manager":
@@ -94,9 +99,9 @@ final class MobileReportingLine {
 		}
 	}
 
-	/** Use the current active account's role and designation for managed PMS reports. */
+	/** Use the current active account's role and designation for PMS reports. */
 	static boolean canViewPmsReports(loginmaster account) {
-		return isActive(account) && (isActiveAdmin(account) || isManagedReportTitle(account.getROLE_TYPE())
+		return isActive(account) && (canViewCompanyPmsReports(account) || isManagedReportTitle(account.getROLE_TYPE())
 				|| isManagedReportTitle(account.getDESIGNATION()));
 	}
 
