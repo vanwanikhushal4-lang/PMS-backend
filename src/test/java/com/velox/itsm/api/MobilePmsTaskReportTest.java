@@ -251,8 +251,20 @@ class MobilePmsTaskReportTest {
 						.andExpect(jsonPath("$.data.total").value(1))
 						.andExpect(jsonPath("$.data.items[0].id").value(101));
 
+				mockMvc.perform(get("/api/mobile/pms/reports/today")
+						.param("dateBy", "assignDate")
+						.header("Authorization", tokenFor("md1", "MD", "Alpha")))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.status").value("success"))
+						.andExpect(jsonPath("$.data.reportType").value("today"))
+						.andExpect(jsonPath("$.data.scope.kind").value("company"))
+						.andExpect(jsonPath("$.data.scope.viewerUsername").value("md1"))
+						.andExpect(jsonPath("$.data.scope.companyCode").value("alpha"))
+						.andExpect(jsonPath("$.data.total").value(2))
+						.andExpect(jsonPath("$.data.items[0].id").value(102))
+						.andExpect(jsonPath("$.data.items[1].id").value(101));
+
 				for (String[] viewer : new String[][] {
-						{ "md1", "MD" },
 						{ "pm1", "Project Manager" },
 						{ "lead1", "Team Lead" }
 				}) {
@@ -293,8 +305,18 @@ class MobilePmsTaskReportTest {
 						.andExpect(jsonPath("$.data.items[1].id").value(102))
 						.andExpect(jsonPath("$.data.items[2].id").value(101));
 
+				mockMvc.perform(get("/api/mobile/pms/reports/date-range")
+						.param("from", today.minusDays(4).toString())
+						.param("to", today.toString())
+						.param("dateBy", "assignDate")
+						.header("Authorization", tokenFor("md1", "MD", "Alpha")))
+						.andExpect(status().isOk())
+						.andExpect(jsonPath("$.data.reportType").value("date-range"))
+						.andExpect(jsonPath("$.data.scope.kind").value("company"))
+						.andExpect(jsonPath("$.data.total").value(3))
+						.andExpect(jsonPath("$.data.items[0].id").value(103));
+
 				for (String[] viewer : new String[][] {
-						{ "md1", "MD" },
 						{ "pm1", "Project Manager" },
 						{ "lead1", "Team Lead" }
 				}) {
@@ -364,7 +386,7 @@ class MobilePmsTaskReportTest {
 			s.get(MobileTaskApiState.class, 110).setAssigneeLoginId(null);
 		});
 		jdbc.update("UPDATE LOGINMASTER SET ROLE_TYPE = 'Developer', DESIGNATION = 'Jr. Team Leader' WHERE LOGINID = 8");
-		assertManagedToday("md1", "MD", 108, 106, 105, 102, 101);
+		assertTodayScope("md1", "MD", "company", 110, 109, 108, 107, 106, 105, 102, 101);
 		assertManagedToday("pm1", "Project Manager", 108, 106, 102, 101);
 		assertManagedToday("lead1", "Developer", 108, 102, 101);
 
@@ -373,7 +395,7 @@ class MobilePmsTaskReportTest {
 		assertManagedToday("lead1", "Developer");
 		assertManagedToday("pm1", "Project Manager", 106);
 		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '8' WHERE LOGINID = 7");
-		assertManagedToday("md1", "MD");
+		assertTodayScope("md1", "MD", "company", 110, 109, 108, 107, 106, 105, 102, 101);
 		assertManagedToday("pm1", "Project Manager");
 		jdbc.update("UPDATE LOGINMASTER SET DESIGNATION = NULL WHERE LOGINID = 8");
 		transactions.executeWithoutResult(status -> {
@@ -388,12 +410,16 @@ class MobilePmsTaskReportTest {
 	}
 
 	private void assertManagedToday(String username, String role, Integer... expectedIds) {
+		assertTodayScope(username, role, "managed", expectedIds);
+	}
+
+	private void assertTodayScope(String username, String role, String scopeKind, Integer... expectedIds) {
 		transactions.executeWithoutResult(status -> {
 			try {
 				ResultActions response = mockMvc.perform(get("/api/mobile/pms/reports/today")
 						.header("Authorization", tokenFor(username, role, "Alpha")))
 						.andExpect(status().isOk())
-						.andExpect(jsonPath("$.data.scope.kind").value("managed"))
+						.andExpect(jsonPath("$.data.scope.kind").value(scopeKind))
 						.andExpect(jsonPath("$.data.scope.viewerUsername").value(username))
 						.andExpect(jsonPath("$.data.scope.companyCode").value("alpha"))
 						.andExpect(jsonPath("$.data.total").value(expectedIds.length))

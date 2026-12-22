@@ -70,6 +70,21 @@ final class MobileReportingLine {
 				&& "Admin".equalsIgnoreCase(account.getROLE_TYPE().trim());
 	}
 
+	/** Return true when the account is active and holds an MD / Managing Director role or designation. */
+	static boolean isActiveMd(loginmaster account) {
+		return isActive(account)
+				&& (isMdTitle(account.getROLE_TYPE()) || isMdTitle(account.getDESIGNATION()));
+	}
+
+	private static boolean isMdTitle(String title) {
+		if (title == null) {
+			return false;
+		}
+		String normalized = title.toLowerCase(Locale.ROOT)
+				.replaceAll("[\\s_.-]+", " ").trim();
+		return "md".equals(normalized) || "managing director".equals(normalized);
+	}
+
 	private static boolean isManagedReportTitle(String title) {
 		if (title == null) {
 			return false;
