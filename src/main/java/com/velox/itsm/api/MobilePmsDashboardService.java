@@ -247,7 +247,8 @@ public class MobilePmsDashboardService {
 			String status, String developer, String customer, Integer projectId) {
 		loginmaster viewer = requireActiveReportViewer(user);
 		LocalDate today = LocalDate.now(REPORT_ZONE);
-		return buildTaskReport(viewer, today, today, "today", dateBy, status, developer, customer, projectId);
+		return buildTaskReport(viewer, user.getCompanyCode(), today, today, "today", dateBy, status,
+				developer, customer, projectId);
 	}
 
 	/** Date-range task report for Admin, MD, Project Manager, and Team Lead backed by DaywiseTask. */
@@ -265,7 +266,8 @@ public class MobilePmsDashboardService {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_date_range",
 					"Date range must not exceed " + MAX_REPORT_RANGE_DAYS + " days");
 		}
-		return buildTaskReport(viewer, from, to, "date-range", dateBy, status, developer, customer, projectId);
+		return buildTaskReport(viewer, user.getCompanyCode(), from, to, "date-range", dateBy, status,
+				developer, customer, projectId);
 	}
 
 	@Transactional(readOnly = true)
@@ -605,10 +607,6 @@ public class MobilePmsDashboardService {
 
 	/** Enforce active report-viewer role against LOGINMASTER so demoted or deactivated accounts are rejected immediately. */
 	loginmaster requireActiveReportViewer(MobileUserClaims user) {
-		if (user == null || !MobileReportingLine.isReportViewerRole(user.getRole())) {
-			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
-					"Admin, MD, Project Manager, or Team Lead role is required");
-		}
 		loginmaster account = MobileReportingLine.resolveActiveAccount(currentSession(), user);
 		if (!MobileReportingLine.canViewPmsReports(account)) {
 			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
@@ -703,16 +701,19 @@ public class MobilePmsDashboardService {
 		}
 	}
 
-	@SuppressWarnings("unchecked")
-	private Map<String, Object> buildTaskReport(loginmaster viewer, LocalDate from, LocalDate to,
+	private Map<String, Object> buildTaskReport(loginmaster viewer, String companyCode, LocalDate from, LocalDate to,
 			String reportType, String rawDateBy, String statusFilter, String developerFilter,
 			String customerFilter, Integer projectId) {
 		String canonicalDateBy = normalizeDateBy(rawDateBy);
 		String company = trim(viewer.getCOMPANY());
-		TaskCompanyIndex companyIndex = TaskCompanyIndex.load(currentSession());
-		List<DaywiseTask> allTasks = currentSession()
-				.createQuery("FROM DaywiseTask ORDER BY SR_NO DESC", DaywiseTask.class)
-				.list();
+		Session session = currentSession();
+		boolean admin = MobileReportingLine.isActiveAdmin(viewer);
+		TaskCompanyIndex companyIndex = TaskCompanyIndex.load(session);
+		Set<Integer> reportees = admin ? Set.of() : reporteeIds(session, viewer);
+		Map<String, Integer> legacyAssignees = admin ? Map.of() : companyIndex.uniqueActivePeople(company);
+		List<DaywiseTask> allTasks = admin
+				? session.createQuery("FROM DaywiseTask ORDER BY SR_NO DESC", DaywiseTask.class).list()
+				: loadManagedReportTasks(session, company, reportees, legacyAssignees);
 
 		LocalDate today = LocalDate.now(REPORT_ZONE);
 		int completed = 0;
@@ -724,6 +725,13 @@ public class MobilePmsDashboardService {
 		for (DaywiseTask task : allTasks) {
 			if (!companyIndex.belongsToCompany(task, company)) {
 				continue;
+			}
+			if (!admin) {
+				MobileTaskApiState state = companyIndex.taskById.get(task.getSR_NO());
+				Integer assignee = state == null
+						? legacyAssignees.get(MobileTaskChart.chartName(task.getDEVELOPER_NAME()))
+						: state.getAssigneeLoginId();
+				if (assignee == null || !reportees.contains(assignee)) continue;
 			}
 			if (projectId != null && !Objects.equals(task.getPROJECT_ID(), projectId)) {
 				continue;
@@ -764,6 +772,8 @@ public class MobilePmsDashboardService {
 		Map<String, Object> report = new LinkedHashMap<>();
 		report.put("reportType", reportType);
 		report.put("company", company);
+		report.put("scope", Map.of("kind", admin ? "company" : "managed",
+				"viewerUsername", viewer.getUSERNAME(), "companyCode", trim(companyCode)));
 		report.put("dateBy", canonicalDateBy);
 		report.put("from", from.toString());
 		report.put("to", to.toString());
@@ -771,6 +781,39 @@ public class MobilePmsDashboardService {
 		report.put("summary", summary);
 		report.put("items", items);
 		return report;
+	}
+
+	private Set<Integer> reporteeIds(Session session, loginmaster viewer) {
+		List<loginmaster> people = session.createQuery(
+				"FROM loginmaster WHERE LOWER(COMPANY) = LOWER(:company)", loginmaster.class)
+				.setParameter("company", viewer.getCOMPANY()).list();
+		MobileHierarchyResolver.DirectoryGraph graph =
+				new MobileHierarchyResolver().buildGraph(viewer.getCOMPANY(), people);
+		Set<Integer> reportees = graph.collectSubtree(viewer.getLOGINID());
+		Integer manager = graph.managerById.get(viewer.getLOGINID());
+		// A reporting cycle containing the viewer cannot establish a valid subordinate scope.
+		return manager != null && reportees.contains(manager) ? Set.of() : reportees;
+	}
+
+	private List<DaywiseTask> loadManagedReportTasks(Session session, String company,
+			Set<Integer> reportees, Map<String, Integer> legacyAssignees) {
+		if (reportees.isEmpty()) return List.of();
+		List<String> names = new ArrayList<>();
+		legacyAssignees.forEach((name, id) -> {
+			if (reportees.contains(id)) names.add(name);
+		});
+		String scope = "EXISTS (SELECT state.taskSrNo FROM MobileTaskApiState state "
+				+ "WHERE state.taskSrNo = task.SR_NO AND LOWER(state.company) = LOWER(:company) "
+				+ "AND state.assigneeLoginId IN (:reportees))";
+		if (!names.isEmpty()) {
+			scope += " OR (NOT EXISTS (SELECT state.taskSrNo FROM MobileTaskApiState state "
+					+ "WHERE state.taskSrNo = task.SR_NO) AND LOWER(TRIM(task.DEVELOPER_NAME)) IN (:names))";
+		}
+		org.hibernate.query.Query<DaywiseTask> query = session.createQuery(
+				"FROM DaywiseTask task WHERE (" + scope + ") ORDER BY task.SR_NO DESC", DaywiseTask.class)
+				.setParameter("company", company).setParameterList("reportees", reportees);
+		if (!names.isEmpty()) query.setParameterList("names", names);
+		return query.list();
 	}
 
 	private static Map<String, Object> toReportTaskMap(DaywiseTask t, String dateBy,

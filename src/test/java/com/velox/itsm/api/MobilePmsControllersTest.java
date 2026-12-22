@@ -1,6 +1,7 @@
 package com.velox.itsm.api;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -352,6 +353,9 @@ class MobilePmsControllersTest {
 					.andExpect(jsonPath("$.data.total").value(3));
 		}
 
+		when(dashboardService.getTodayTaskReport(argThat(user -> user != null
+				&& "dev1".equals(user.getUsername())), any(), any(), any(), any(), any()))
+				.thenThrow(new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", "Unauthorized"));
 		mockMvc.perform(get("/api/mobile/pms/reports/today")
 				.header("Authorization", tokenFor("dev1", "Developer")))
 				.andExpect(status().isForbidden());
@@ -382,6 +386,9 @@ class MobilePmsControllersTest {
 					.andExpect(jsonPath("$.data.total").value(5));
 		}
 
+		when(dashboardService.getDateRangeTaskReport(argThat(user -> user != null
+				&& "dev1".equals(user.getUsername())), any(), any(), any(), any(), any(), any(), any()))
+				.thenThrow(new MobileApiException(HttpStatus.FORBIDDEN, "forbidden", "Unauthorized"));
 		mockMvc.perform(get("/api/mobile/pms/reports/date-range")
 				.param("from", "2026-12-01")
 				.param("to", "2026-12-17")

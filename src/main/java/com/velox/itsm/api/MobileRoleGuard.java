@@ -26,15 +26,6 @@ public final class MobileRoleGuard {
 		return user;
 	}
 
-	public static MobileUserClaims requirePmsReportAccess(HttpServletRequest request) {
-		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
-		if (!MobileReportingLine.isReportViewerRole(user.getRole())) {
-			throw new MobileApiException(HttpStatus.FORBIDDEN, "forbidden",
-					"Admin, MD, Project Manager, or Team Lead role is required");
-		}
-		return user;
-	}
-
 	public static MobileUserClaims requireAnyRole(HttpServletRequest request, String... allowedRoles) {
 		MobileUserClaims user = JwtAuthInterceptor.requireUser(request);
 		if (allowedRoles == null || allowedRoles.length == 0) {

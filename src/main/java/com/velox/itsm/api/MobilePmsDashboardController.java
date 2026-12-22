@@ -4,7 +4,6 @@ import static com.velox.itsm.api.MobileApiResponses.createdData;
 import static com.velox.itsm.api.MobileApiResponses.okData;
 import static com.velox.itsm.api.MobileApiResponses.okItems;
 import static com.velox.itsm.api.MobileRoleGuard.requireAuthenticated;
-import static com.velox.itsm.api.MobileRoleGuard.requirePmsReportAccess;
 
 import java.util.Map;
 
@@ -90,7 +89,7 @@ public class MobilePmsDashboardController {
 			@RequestParam(value = "customer", required = false) String customer,
 			@RequestParam(value = "projectId", required = false) Integer projectId,
 			HttpServletRequest request) {
-		MobileUserClaims viewer = requirePmsReportAccess(request);
+		MobileUserClaims viewer = requireAuthenticated(request);
 		return okData(pmsDashboardService.getTodayTaskReport(
 				viewer, dateBy, status, developer, customer, projectId));
 	}
@@ -110,7 +109,7 @@ public class MobilePmsDashboardController {
 			@RequestParam(value = "customer", required = false) String customer,
 			@RequestParam(value = "projectId", required = false) Integer projectId,
 			HttpServletRequest request) {
-		MobileUserClaims viewer = requirePmsReportAccess(request);
+		MobileUserClaims viewer = requireAuthenticated(request);
 		return okData(pmsDashboardService.getDateRangeTaskReport(
 				viewer, from, to, dateBy, status, developer, customer, projectId));
 	}

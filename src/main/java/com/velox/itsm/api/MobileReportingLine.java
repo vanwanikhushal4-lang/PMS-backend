@@ -70,31 +70,34 @@ final class MobileReportingLine {
 				&& "Admin".equalsIgnoreCase(account.getROLE_TYPE().trim());
 	}
 
-	/** Return true when the role grants read access to company PMS task reports. */
-	static boolean isReportViewerRole(String role) {
-		if (role == null) {
+	private static boolean isManagedReportTitle(String title) {
+		if (title == null) {
 			return false;
 		}
-		String normalized = role.trim().toLowerCase(Locale.ROOT)
-				.replace('_', ' ')
-				.replaceAll("\\s+", " ");
+		String normalized = title.toLowerCase(Locale.ROOT)
+				.replaceAll("[\\s_.-]+", " ").trim();
 		switch (normalized) {
-			case "admin":
 			case "md":
+			case "managing director":
 			case "project manager":
 			case "head projects":
 			case "team lead":
 			case "team leader":
 			case "teamlead":
+			case "jr team lead":
+			case "jr team leader":
+			case "sr team lead":
+			case "sr team leader":
 				return true;
 			default:
 				return false;
 		}
 	}
 
-	/** Return true only when the account is active and holds an Admin, MD, Project Manager, or Team Lead role. */
+	/** Use the current active account's role and designation for managed PMS reports. */
 	static boolean canViewPmsReports(loginmaster account) {
-		return isActive(account) && isReportViewerRole(account.getROLE_TYPE());
+		return isActive(account) && (isActiveAdmin(account) || isManagedReportTitle(account.getROLE_TYPE())
+				|| isManagedReportTitle(account.getDESIGNATION()));
 	}
 
 	/**
