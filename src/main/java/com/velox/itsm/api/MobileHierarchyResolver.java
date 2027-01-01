@@ -313,11 +313,15 @@ public class MobileHierarchyResolver {
 		}
 		int actorId = actor.getLOGINID();
 		String role = trim(actor.getROLE_TYPE());
-		boolean isMd = "MD".equalsIgnoreCase(role) || "Admin".equalsIgnoreCase(role);
+		if ("MD".equalsIgnoreCase(role)) {
+			eligible.addAll(graph.activeById.keySet());
+			return eligible;
+		}
+		boolean isAdmin = "Admin".equalsIgnoreCase(role);
 		boolean isPm = project.getProjectManagerLoginId() == actorId;
 		boolean isLead = project.getTeamLeadLoginId() != null && project.getTeamLeadLoginId() == actorId;
 
-		if (!isMd && !isPm && !isLead) {
+		if (!isAdmin && !isPm && !isLead) {
 			return eligible;
 		}
 		Integer leadId = project.getTeamLeadLoginId();
@@ -329,7 +333,7 @@ public class MobileHierarchyResolver {
 			}
 			return eligible;
 		}
-		if ((isMd || isPm) && graph.activeById.containsKey(project.getProjectManagerLoginId())) {
+		if ((isAdmin || isPm) && graph.activeById.containsKey(project.getProjectManagerLoginId())) {
 			for (Integer memberId : graph.collectSubtree(project.getProjectManagerLoginId())) {
 				if (memberId != project.getProjectManagerLoginId()) {
 					eligible.add(memberId);

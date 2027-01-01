@@ -94,7 +94,10 @@ class MobileHierarchyResolverTest {
 
 		DirectoryGraph graph = resolver.buildGraph("Alpha", users);
 
-		// Eligible assignees for project 84 are strictly team under Team Lead 21 (42), not Sales (61) or Lead (21)
+		// MD can assign project 84 tasks to any active company employee regardless of role/team
+		TreeSet<Integer> mdEligible = resolver.resolveEligibleProjectAssignees(users.get(0), project84, graph);
+		assertEquals(graph.activeById.keySet(), mdEligible);
+		// Eligible assignees for Team Lead 21 on project 84 are strictly team under Lead 21 (42), not Sales (61) or Lead (21)
 		TreeSet<Integer> eligible = resolver.resolveEligibleProjectAssignees(users.get(2), project84, graph);
 		assertEquals(Set.of(42), eligible);
 		// Outsider (Sales Lead 60) has zero assignment eligibility on project 84
