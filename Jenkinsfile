@@ -2,6 +2,7 @@ pipeline {
     agent none
 
     options {
+        skipDefaultCheckout()
         disableConcurrentBuilds()
         buildDiscarder(logRotator(numToKeepStr: '10'))
     }
