@@ -1280,9 +1280,27 @@ public class MobilePmsService {
 				? resolveEmployeeById(req.getAssigneeId(), companyEmployees, true)
 				: resolveEmployeeByIdentifier(req.getAssignedTo(), companyEmployees, true);
 		String assignedTo = assignee == null ? "" : trimOrEmpty(assignee.getFULL_NAME());
+		boolean isMdActor = "MD".equalsIgnoreCase(trimOrEmpty(actor.getROLE_TYPE()));
 		String dueAt = !isBlank(req.getDueAt()) ? req.getDueAt().trim() : trimOrEmpty(req.getEndDate());
 
-		if (customer.isEmpty() || productSuit.isEmpty() || productTool.isEmpty()
+		if (isMdActor) {
+			if (module.isEmpty()) {
+				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+						"title or module is required");
+			}
+			String rawWeightage = trimOrEmpty(req.getWeightage());
+			if (!rawWeightage.isEmpty()) {
+				try {
+					double weightValue = Double.parseDouble(rawWeightage);
+					if (weightValue < 0 || weightValue > 100 || Double.isNaN(weightValue)) {
+						throw new NumberFormatException("out of range");
+					}
+				} catch (NumberFormatException ex) {
+					throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_weightage",
+							"weightage must be a number between 0 and 100");
+				}
+			}
+		} else if (customer.isEmpty() || productSuit.isEmpty() || productTool.isEmpty()
 				|| module.isEmpty()) {
 			throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_request",
 					"customer, productSuit, productTool, and title or module are required");
@@ -1351,7 +1369,7 @@ public class MobilePmsService {
 		LocalDateTime now = LocalDateTime.now();
 		DaywiseTask task = new DaywiseTask();
 		task.setSR_NO(nextSrNo);
-		task.setTask_ID(customer + "-" + nextSrNo);
+		task.setTask_ID((customer.isEmpty() ? "TASK" : customer) + "-" + nextSrNo);
 		task.setPROJECT_ID(project == null ? null : project.getSR_NO());
 		task.setCUSTOMERNAME(customer);
 		task.setPRODUCTSUIT(productSuit);

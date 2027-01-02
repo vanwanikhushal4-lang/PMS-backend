@@ -481,6 +481,49 @@ class MobileTaskAssignmentScopeTest {
 		});
 	}
 
+	@Test
+	void mdCanCreateTaskWithOnlyMandatoryFieldsAndOptionalFieldsEmptyOrNull() {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, COMPANY, USERNAME, FULL_NAME, ACTIVE_STATUS, ROLE_TYPE, DESIGNATION, DEPARTMENT) "
+				+ "VALUES (300, 'Alpha', 'md_user', 'Maya MD', 'true', 'MD', 'Managing Director', 'Executive')");
+		String mdToken = token("md_user", "Maya MD", "MD", "Alpha", "Executive");
+		String leadMktToken = token("lead_mkt", "Sana Roy", "Team Lead", "Alpha", "Marketing");
+
+		transactions.execute(status -> {
+			try {
+				// MD can omit/null customer, productSuit, productTool, weightage, functionName, responsibility
+				mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", mdToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"module\":\"MD Minimal Task\",\"assigneeId\":\"42\",\"dueAt\":\"2027-01-10T12:00:00Z\","
+								+ "\"customer\":\"\",\"productSuit\":null,\"productTool\":\"\","
+								+ "\"functionName\":\"\",\"responsibility\":\"\",\"weightage\":\"\"}"))
+						.andExpect(status().isCreated())
+						.andExpect(jsonPath("$.taskId").value(org.hamcrest.Matchers.startsWith("TASK-")))
+						.andExpect(jsonPath("$.module").value("MD Minimal Task"))
+						.andExpect(jsonPath("$.weightage").value("0"));
+
+				// Invalid weightage (>100) rejected for MD
+				mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", mdToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"module\":\"Bad Weight\",\"assigneeId\":\"42\",\"weightage\":\"150\"}"))
+						.andExpect(status().isBadRequest())
+						.andExpect(jsonPath("$.error").value("invalid_weightage"));
+
+				// Non-MD still requires customer, productSuit, productTool
+				mockMvc.perform(post("/api/mobile/tasks")
+						.header("Authorization", leadMktToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"module\":\"Lead Minimal\",\"assigneeId\":\"42\",\"customer\":\"\",\"productSuit\":\"\",\"productTool\":\"\"}"))
+						.andExpect(status().isBadRequest())
+						.andExpect(jsonPath("$.error").value("invalid_request"));
+			} catch (Exception ex) {
+				throw new RuntimeException(ex);
+			}
+			return null;
+		});
+	}
+
 	private String token(String username, String fullname, String role, String company, String dept) {
 		return "Bearer " + jwtService.generateToken(new MobileUserClaims(
 				username, fullname, role, company, "alpha", role, "HQ", dept, dept,
