@@ -1337,10 +1337,20 @@ public class MobilePmsService {
 
 		loginmaster teamLead = resolveTaskTeamLead(req, project, assignee, companyEmployees);
 		loginmaster reportingManager = resolveTaskReportingManager(req, assignee, teamLead, companyEmployees);
+		loginmaster completionLead = teamLead;
+		if (completionLead == null && isMdActor && project == null && completions.isEnabled()) {
+			if (reportingManager != null && reportingManager.getLOGINID() != assignee.getLOGINID()) {
+				completionLead = reportingManager;
+			} else if (actor.getLOGINID() != assignee.getLOGINID()) {
+				completionLead = actor;
+			}
+		}
 		MobileSecondReviewerResolver.Resolution secondReviewer = null;
 		loginmaster resolvedSecondReviewer = reportingManager;
-		if (completions.isEnabled() && teamLead != null) {
-			if (!isBlank(req.getManagerId()) && reportingManager != null) {
+		if (completions.isEnabled() && completionLead != null) {
+			if (!isBlank(req.getManagerId()) && reportingManager != null
+					&& reportingManager.getLOGINID() != completionLead.getLOGINID()
+					&& reportingManager.getLOGINID() != assignee.getLOGINID()) {
 				secondReviewer = MobileSecondReviewerResolver.Resolution.resolved(
 						reportingManager.getLOGINID(),
 						MobileSecondReviewerResolver.DecisionSource.EXPLICIT_REQUEST,
@@ -1350,7 +1360,7 @@ public class MobilePmsService {
 						actor.getCOMPANY(),
 						assignee,
 						assignee.getLOGINID(),
-						teamLead.getLOGINID(),
+						completionLead.getLOGINID(),
 						project == null ? null : project.getSR_NO(),
 						projectState,
 						companyEmployees,
@@ -1415,12 +1425,12 @@ public class MobilePmsService {
 		currentSession().save(state);
 		currentSession().flush();
 		Scope scope = null;
-		if (completions.isEnabled() && teamLead != null && secondReviewer != null) {
+		if (completions.isEnabled() && completionLead != null && secondReviewer != null) {
 			scope = completions.enroll(
 					task.getSR_NO(),
 					actor.getCOMPANY(),
 					assignee.getLOGINID(),
-					teamLead.getLOGINID(),
+					completionLead.getLOGINID(),
 					secondReviewer.managerId,
 					secondReviewer.source.name(),
 					secondReviewer.resolvedAt,
@@ -2213,7 +2223,8 @@ public class MobilePmsService {
 				}
 			}
 		}
-		if (teamLead == null && !isBlank(req.getTeamLeader())) {
+		if (teamLead == null && !isBlank(req.getTeamLeader())
+				&& !"NA".equalsIgnoreCase(req.getTeamLeader().trim())) {
 			if (completions.isEnabled()) {
 				throw new MobileApiException(HttpStatus.BAD_REQUEST, "invalid_team_lead",
 						"teamLeadId is required; reviewers cannot be resolved by display name");

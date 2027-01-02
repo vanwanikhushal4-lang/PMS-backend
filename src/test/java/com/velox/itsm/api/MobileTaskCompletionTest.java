@@ -949,6 +949,46 @@ class MobileTaskCompletionTest {
 	}
 
 	@Test
+	void mdStandaloneTaskWithoutTeamLeadEnrollsForCompletionAndAllowsSubmitReviewApprove() {
+		jdbc.update("INSERT INTO LOGINMASTER (LOGINID, USERNAME, FULL_NAME, COMPANY, ROLE_TYPE, ACTIVE_STATUS) "
+				+ "VALUES (10, 'md_test', 'Maya MD', 'Alpha', 'MD', 'true')");
+		MobileUserClaims mdClaims = user("md_test", "Maya MD", "Alpha", "MD");
+
+		MobileCreateTaskRequest req = new MobileCreateTaskRequest();
+		req.setModule("MD Standalone No Lead");
+		req.setAssigneeId("1");
+		req.setDueAt(Instant.now().plus(2, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS).toString());
+		req.setTeamLeader("NA");
+
+		Map<String, Object> created = inTransaction(() -> pms.createTask(req, mdClaims, "md-standalone-1"));
+		int taskId = ((Number) created.get("id")).intValue();
+
+		// Created response and developer GET detail both include completion with canSubmit=true
+		assertEquals("OPEN", completion(created).get("stage"));
+		assertEquals(false, completion(created).get("managerRequired"));
+
+		Map<String, Object> devView = pmsDetail(taskId, developer);
+		assertEquals("OPEN", completion(devView).get("stage"));
+		assertEquals("0", completion(devView).get("revision"));
+		assertEquals(false, completion(devView).get("managerRequired"));
+		assertEquals(true, completion(devView).get("canSubmit"));
+		assertEquals(false, completion(devView).get("canReview"));
+
+		// Developer submits -> reviewer (MD fallback or reporting manager) sees it in completion-reviews and approves
+		Map<String, Object> submitted = advance(taskId, "0", "md-sub-1", "submit", null, developer);
+		assertEquals("LEAD_REVIEW", submitted.get("stage"));
+
+		Integer leadId = jdbc.queryForObject(
+				"SELECT lead_id FROM mobile_task_completion WHERE task_id = ?", Integer.class, taskId);
+		MobileUserClaims reviewer = leadId == 2 ? lead : (leadId == 3 ? manager : mdClaims);
+		assertTrue(reviewItems(reviewer).stream().anyMatch(item -> ((Number) item.get("id")).intValue() == taskId));
+
+		Map<String, Object> approved = advance(taskId, "1", "md-app-1", "approve", null, reviewer);
+		assertEquals("COMPLETED", approved.get("stage"));
+		assertEquals("Completed", status(taskId));
+	}
+
+	@Test
 	void overduePast24HoursOrDateOnlyDeadlineRequiresProjectManagerEvenWithoutBackgroundScan() {
 		jdbc.update("UPDATE LOGINMASTER SET REPORTING_TO_MANAGER = '2' WHERE LOGINID = 1");
 		int projectId = createTestProject("2");
